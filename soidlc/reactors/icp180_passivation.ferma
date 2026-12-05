@@ -5,6 +5,8 @@
 # rectangular plasma, so the source and the chamber under it are one cylinder 15 cm high. The recipe's 5 sccm of SF6
 # in this step are left out; its bias (10 W; P_b or V_b, 0: none) sets the energy of the ions that wear the film down.
 # soidlc overrides the parameters with -p (ferma build -p P_rf=700W ...).
+use plasma
+
 param R     = 9 cm                        # plasma (source tube) radius
 param H     = 15 cm                       # plasma height, the wafer at z = 0
 param t_w   = 5 mm                        # alumina wall

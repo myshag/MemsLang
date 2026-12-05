@@ -2,6 +2,8 @@
 # coil's RF power with RF bias on the wafer's electrode, solved by Ferma's global model (ferma_icp): the gas chemistry of
 # the built-in mechanism "sf6", the transport of the neutrals to the 150 mm silicon wafer, and the sheath over it, which
 # sets the ions' energies. soidlc overrides the parameters with -p (ferma build -p P_rf=600W ...).
+use plasma
+
 param R     = 10 cm                       # chamber radius
 param H     = 8 cm                        # chamber height
 param t_win = 1.5 cm                      # window thickness
