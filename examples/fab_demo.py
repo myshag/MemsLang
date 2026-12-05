@@ -17,7 +17,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from soidlc import etch, fab, plasma, closure                # noqa: E402
+from soidlc import etch, fab, plasma, closure, recipe_physics  # noqa: E402
 from soidlc.parser import parse                               # noqa: E402
 from soidlc.elaborate import Elaborator                       # noqa: E402
 
@@ -27,13 +27,36 @@ with open(os.path.join(HERE, "comb_resonator.soidl")) as _f:
 _DATA = os.path.join(os.path.dirname(HERE), "tests", "data")
 
 
-def _icp180_fluxes():
+def _recipe(t_pass):
+    """The Zhang-2023 recipe on the ICP180 reactor at a given passivation time,
+    its plasma solved live by Ferma (ferma/ferma_icp) when the binaries are
+    present, else from cache."""
+    ferma = plasma.FermaPlasma(etch_reactor=plasma.ICP180_ETCH,
+                               passivation_reactor=plasma.ICP180_PASSIVATION,
+                               cache_dir=os.path.join(HERE, "..", "out",
+                                                      "ferma_cache"))
+    return recipe_physics.zhang2023(t_pass=t_pass, cycles=60, plasma=ferma)
+
+
+def _cached_fluxes(recipe):
+    """Pre-solved icp180 summaries (tests/data) + the recipe's step times -- the
+    fallback when the ferma binaries are not on PATH."""
     def s(step):
         with open(os.path.join(_DATA, step + "_icp.json")) as f:
             return json.load(f)
     return etch.BoschFluxes.from_plasmas(
         plasma.etch_plasma(s("icp180_etch")),
-        plasma.passivation_plasma(s("icp180_passivation")))
+        plasma.passivation_plasma(s("icp180_passivation")),
+        t_etch=recipe.t_etch, t_pass=recipe.t_pass, cycles=recipe.cycles)
+
+
+def _bias_for(t_pass):
+    recipe = _recipe(t_pass)
+    try:                                      # the link: recipe -> Ferma -> etch
+        return fab.calibrate_recipe(recipe, trench_w=2.0, depth=10.0, dx=0.1), "Ferma"
+    except RuntimeError:                       # no ferma binaries here -> cache
+        return fab.calibrate(_cached_fluxes(recipe), trench_w=2.0, depth=10.0,
+                             dx=0.1), "cache"
 
 
 def _f0(res):
@@ -41,11 +64,16 @@ def _f0(res):
     return v.value if hasattr(v, "value") else v
 
 
-# 1. calibrate the CD bias from the DRIE process -----------------------------
-print("1. calibrating the structural-etch CD bias from a DRIE run ...")
-bias = fab.calibrate(_icp180_fluxes(), trench_w=2.0, depth=10.0, dx=0.1)
-for ln in bias.report():
-    print("   " + ln)
+# 1. the link: the CD bias follows the recipe (recipe -> Ferma plasma -> etch) -
+print("1. CD bias vs recipe (recipe -> Ferma ICP plasma -> feature-scale etch):")
+for tp in (10.0, 5.0):
+    b, src = _bias_for(tp)
+    print("   passivation %.0f s -> CD bias %+.3f um/side   [plasma: %s]"
+          % (tp, b.lateral_um, src))
+# take the throughput-tuned recipe (shorter passivation) for the rest
+bias, _ = _bias_for(5.0)
+print("   -> a well-passivated recipe etches vertically (~0 bias); a shorter")
+print("      passivation trades sidewall control for speed and loses CD.")
 
 # 2. as-drawn vs as-fabricated -----------------------------------------------
 cmp = fab.compare(SRC, None, bias)

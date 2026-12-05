@@ -691,6 +691,13 @@ the etch module back into the compiler:
 
 - `fab.calibrate(fluxes, …)` runs the flux-driven DRIE model on a representative
   trench and reads the lateral CD bias off the etched vs drawn opening;
+  `fab.calibrate_recipe(recipe, …)` takes it one step further back — a
+  `BoschProcess` whose plasma is a `FermaPlasma` runs each step through
+  [Ferma](https://github.com/AIOS2/ferma)'s ICP solver (`ferma`/`ferma_icp`,
+  live when the binaries are present, else its cache), so the CD bias follows
+  the recipe's actual coil power, pressure, flow and passivation time — not a
+  fixed summary. (Ferma gives the wafer fluxes; the feature-scale trench profile
+  is this repo's level-set `drie.c`.)
 - `process.ctx.etch_bias = δ` then makes every primitive emit the narrowed
   flexures/fingers (the capacitive gaps widen to match), the gmsh/skfem FEM sees
   them directly, and the lumped `derive k` sees them through a new `etched()`
@@ -703,7 +710,9 @@ value and the etched part misses spec; draw the compensated value and the etched
 part lands on target (`python3 examples/fab_demo.py`):
 
 ```
-1. DRIE CD bias: drawn 2.00 um trench -> 2.20 um etched  (+0.100 um/side)
+1. CD bias vs recipe (recipe -> Ferma ICP plasma -> feature-scale etch):
+   passivation 10 s -> CD bias +0.000 um/side   (vertical etch)
+   passivation  5 s -> CD bias +0.100 um/side   (shorter passivation loses CD)
 2. comb resonator:  f0 as-drawn = 29163 Hz,  as-fabricated = 27102 Hz  (-7.07%)
 3. closure for a 20 kHz target:
    ignoring the etch:  draw S.L = 282.4 um  ->  etched part is 18469 Hz (-7.7% off)

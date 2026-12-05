@@ -60,6 +60,24 @@ def calibrate(fluxes, trench_w: float = 2.0, depth: float = 25.0,
                   depth_um=r.depths[0] if r.depths else 0.0)
 
 
+def calibrate_recipe(recipe, trench_w: float = 2.0, depth: float = 25.0,
+                     dx: float = 0.1, mask_thick: float = 2.0,
+                     domain_w: Optional[float] = None) -> CDBias:
+    """Like :func:`calibrate`, but takes a *recipe* and solves its plasma for
+    the fluxes itself.  ``recipe`` is a
+    :class:`soidlc.recipe_physics.BoschProcess` carrying a ``plasma`` (a
+    :class:`soidlc.plasma.FermaPlasma`): ``recipe.fluxes()`` runs each step
+    through Ferma's ICP solver -- a live ``ferma`` / ``ferma_icp`` run when the
+    binaries are on ``PATH`` (or ``FERMA``/``FERMA_ICP``), else its on-disk
+    cache.  So the CD bias follows the recipe's actual coil power, pressure,
+    flow and bias, straight from the chamber model, rather than a fixed
+    pre-solved summary.  (Needs the Ferma binaries or a cache hit; without
+    either, ``recipe.fluxes()`` raises -- fall back to :func:`calibrate` with a
+    pre-built ``BoschFluxes``.)"""
+    return calibrate(recipe.fluxes(), trench_w=trench_w, depth=depth, dx=dx,
+                     mask_thick=mask_thick, domain_w=domain_w)
+
+
 def set_bias(elab, bias) -> None:
     """Apply an etch bias (a :class:`CDBias` or a float in um/side) to an
     elaborator's process, so every later elaboration is as-fabricated."""

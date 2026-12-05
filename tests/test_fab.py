@@ -82,6 +82,40 @@ class TestCalibrate(unittest.TestCase):
         self.assertTrue(any("CD bias" in ln for ln in bias.report()))
 
 
+class _CachedICP180Plasma:
+    """Stands in for FermaPlasma without the ferma binaries: returns the
+    pre-solved icp180 step plasmas (so recipe.fluxes() works deterministically).
+    The recipe-params arguments are accepted and ignored, as a cache hit would."""
+    def etch(self, *a, **k):
+        return plasma.etch_plasma(_summary("icp180_etch"))
+
+    def passivation(self, *a, **k):
+        return plasma.passivation_plasma(_summary("icp180_passivation"))
+
+
+class TestRecipeLink(unittest.TestCase):
+    def test_calibrate_recipe_runs_the_chain(self):
+        # a throughput-tuned recipe (shorter passivation) imparts a real CD
+        # loss; the recipe's t_pass flows through recipe.fluxes() to the etch
+        from soidlc.recipe_physics import zhang2023
+        recipe = zhang2023(t_pass=5.0, cycles=60, plasma=_CachedICP180Plasma())
+        bias = fab.calibrate_recipe(recipe, trench_w=2.0, depth=8.0, dx=0.15)
+        self.assertGreater(bias.lateral_um, 0.0)
+        self.assertLess(bias.lateral_um, 1.0)
+
+    def test_well_passivated_recipe_has_little_bias(self):
+        # Zhang's long passivation etches near-vertically -> ~0 CD bias
+        from soidlc.recipe_physics import zhang2023
+        recipe = zhang2023(t_pass=10.0, cycles=60, plasma=_CachedICP180Plasma())
+        bias = fab.calibrate_recipe(recipe, trench_w=2.0, depth=8.0, dx=0.15)
+        self.assertLess(abs(bias.lateral_um), 0.1)
+
+    def test_recipe_without_plasma_raises(self):
+        from soidlc.recipe_physics import zhang2023
+        with self.assertRaises(RuntimeError):
+            fab.calibrate_recipe(zhang2023(), trench_w=2.0, depth=6.0, dx=0.2)
+
+
 class TestCompare(unittest.TestCase):
     def test_compare_shift_is_negative(self):
         out = fab.compare(_src(), None, bias=0.1)
