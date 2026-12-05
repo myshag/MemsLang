@@ -23,6 +23,20 @@ class PrimitiveCtx:
     hole_size: float = 5.0       # um
     hole_pitch: float = 25.0     # um
     max_solid_span: float = 30.0  # um
+    etch_bias: float = 0.0       # um: lateral CD loss per side (as-fabricated).
+    # The structural etch moves every silicon/air sidewall in by this much, so
+    # an as-drawn solid comes out 2*etch_bias narrower and every gap/trench/hole
+    # 2*etch_bias wider.  0 = as-drawn; set from a DRIE calibration (soidlc.fab)
+    # to get the as-fabricated geometry.  A negative value models a tapered
+    # (over-passivated) etch that leaves features wider than drawn.
+
+    def solid(self, w: float) -> float:
+        """An in-plane *solid* dimension as-fabricated: narrowed by 2*bias."""
+        return max(w - 2.0 * self.etch_bias, 0.05)
+
+    def gap(self, g: float) -> float:
+        """An in-plane *gap / void* dimension as-fabricated: widened by 2*bias."""
+        return max(g + 2.0 * self.etch_bias, 0.0)
 
 
 def _um(v, default: Optional[float] = None) -> float:
@@ -54,7 +68,7 @@ def _arg(args, kwargs, idx, name, default=None):
 # ---------------------------------------------------------------------------
 def prim_beam(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
     L = _um(_arg(args, kwargs, 0, "L"))
-    w = _um(_arg(args, kwargs, 1, "w"))
+    w = ctx.solid(_um(_arg(args, kwargs, 1, "w")))   # width: the etched sidewalls
     direction = _dir(_arg(args, kwargs, 2, "dir", "y"))
     if direction == "x":
         poly = G.rect(L, w)
@@ -127,14 +141,16 @@ def prim_comb(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
                           G.rect(bar, span, stator_x, 0), "comb_stator_bar",
                           mech="anchored"))
 
+    wf_fab = ctx.solid(wf)    # finger width: etched narrower, so the gap widens
     y = -span / 2 + pitch / 2
     for i in range(N):
-        # rotor finger reaches right from the rotor bar
-        rf = G.rect(Lf, wf, -D / 2 + Lf / 2, y)
+        # rotor finger reaches right from the rotor bar (layout keeps the drawn
+        # pitch; only the finger body narrows -> the capacitive gap opens by 2*bias)
+        rf = G.rect(Lf, wf_fab, -D / 2 + Lf / 2, y)
         shapes.append(G.Shape(ctx.device_layer, rf, "rotor_finger",
                               mech="released"))
         # stator finger reaches left, offset by half a pitch
-        sf = G.rect(Lf, wf, D / 2 - Lf / 2, y + (wf + g))
+        sf = G.rect(Lf, wf_fab, D / 2 - Lf / 2, y + (wf + g))
         shapes.append(G.Shape(ctx.device_layer, sf, "stator_finger",
                               mech="anchored"))
         y += 2 * (wf + g)

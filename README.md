@@ -680,6 +680,42 @@ inclined-{111} self-limiting that spares a perfectly ⟨110⟩-aligned edge —
 faithful mask-edge undercut needs explicit facet tracking, which the lookup
 kernel here does not do.
 
+### As-fabricated device model (process → device)
+
+The device pipeline draws geometry *as intended*. A DRIE etch, though, moves
+every silicon/air sidewall in by a lateral CD bias, so a drawn flexure comes out
+`2·δ` narrower — and because a bending flexure's stiffness goes as width³, a
+sub-tenth-micron CD loss is a several-percent frequency error, the dominant
+as-fabricated effect in a comb/flexure MEMS. `soidlc.fab` closes the loop from
+the etch module back into the compiler:
+
+- `fab.calibrate(fluxes, …)` runs the flux-driven DRIE model on a representative
+  trench and reads the lateral CD bias off the etched vs drawn opening;
+- `process.ctx.etch_bias = δ` then makes every primitive emit the narrowed
+  flexures/fingers (the capacitive gaps widen to match), the gmsh/skfem FEM sees
+  them directly, and the lumped `derive k` sees them through a new `etched()`
+  expression builtin (`k = n·E·t·etched(w)³/L³`). Default bias 0 is a no-op, so
+  nothing changes until a calibration sets it.
+
+Because closure re-elaborates through the same path, setting the bias *before*
+design closure makes it solve pre-compensated drawn dimensions — draw the naive
+value and the etched part misses spec; draw the compensated value and the etched
+part lands on target (`python3 examples/fab_demo.py`):
+
+```
+1. DRIE CD bias: drawn 2.00 um trench -> 2.20 um etched  (+0.100 um/side)
+2. comb resonator:  f0 as-drawn = 29163 Hz,  as-fabricated = 27102 Hz  (-7.07%)
+3. closure for a 20 kHz target:
+   ignoring the etch:  draw S.L = 282.4 um  ->  etched part is 18469 Hz (-7.7% off)
+   etch-aware closure: draw S.L = 269.1 um  ->  etched part is 19997 Hz (on target)
+```
+
+So the same spec now flows spec → topology → **process** → as-fabricated device
+→ characteristics, with the drawn layout pre-distorted so the *fabricated* part
+meets the spec. (The width bias is applied to the free-sidewall dimensions of
+flexures and comb fingers; junction lengths stay as-drawn so anchors keep their
+connection.)
+
 ## Supported SOIDL subset (v0.1)
 
 Implemented: `import "name.soidl";` (top level only, resolved against the
@@ -740,9 +776,10 @@ soidlc/
   crystal_rates.py calibrated R(n) diagram (measured planes -> lookup table)
   corner.py      convex-corner undercut + compensation structures
   assembly.py    cap-wafer bonding + sealed-cavity Q
+  fab.py         as-fabricated model: DRIE CD bias folded back into the device
 examples/        comb_resonator.soidl, accelerometer.soidl, gyroscope*.soidl,
                  etch_demo.py, koh_demo.py, corner_demo.py, crystal_demo.py,
-                 wafer_demo.py
+                 wafer_demo.py, fab_demo.py
 tests/           unittest suite (units, parsing, watertight meshes, FEM, etch, e2e)
 ```
 

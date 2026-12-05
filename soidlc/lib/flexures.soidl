@@ -11,7 +11,7 @@
 component guided_beam(L = 200 um, w = 4 um, n_beams = 2, pitch = 12 um) {
   mech port fixed, shuttle;
 
-  derive k.x = n_beams * (process.DEVICE.E * process.DEVICE.thickness * w^3) / L^3;
+  derive k.x = n_beams * (process.DEVICE.E * process.DEVICE.thickness * etched(w)^3) / L^3;
 
   geometry {
     repeat i in 0..n_beams-1 {
@@ -85,7 +85,7 @@ component folded_flexure(L = 200 um, w = 4 um, n_folds = 2,
                          truss_w = 8 um, pitch = 30 um, gap = 30 um) {
   mech port fixed, shuttle;
 
-  derive k.x = n_folds * (process.DEVICE.E * process.DEVICE.thickness * w^3)
+  derive k.x = n_folds * (process.DEVICE.E * process.DEVICE.thickness * etched(w)^3)
                / (L^3 + (L - gap - 2 um)^3);
 
   geometry {
@@ -123,7 +123,7 @@ component folded_flexure(L = 200 um, w = 4 um, n_folds = 2,
 component serpentine(L = 120 um, w = 3 um, n_turns = 4, pitch = 12 um) {
   mech port fixed, shuttle;
 
-  derive k.x = (process.DEVICE.E * process.DEVICE.thickness * w^3)
+  derive k.x = (process.DEVICE.E * process.DEVICE.thickness * etched(w)^3)
                / (n_turns * L^3);
 
   geometry {

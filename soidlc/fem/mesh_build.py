@@ -9,10 +9,16 @@ from __future__ import annotations
 
 from typing import List
 
-import gmsh
-
 from .. import geometry as G
 from .result import FemMesh
+
+# gmsh is only needed to actually build a mesh; importing this module (for the
+# FemMesh/FemResult types that reduce.py and metrics.py re-export) must not
+# require it, so the ROM, metrics and closure stay usable without gmsh.
+try:
+    import gmsh
+except ModuleNotFoundError:          # pragma: no cover - environment-dependent
+    gmsh = None
 
 MAX_ELEMENTS = 30000
 
@@ -95,6 +101,10 @@ def build_mesh(shapes: List[G.Shape], h: float,
     mesh = FemMesh()
     if not solids:
         return mesh
+    if gmsh is None:
+        raise RuntimeError(
+            "FEM meshing needs the 'gmsh' package (pip install gmsh); the "
+            "lumped model, ROM and closure run without it")
 
     # interruptible=False: skip gmsh's SIGINT handler so meshing works in
     # non-main threads (e.g. the web backend's request workers)

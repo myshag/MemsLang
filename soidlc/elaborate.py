@@ -329,6 +329,16 @@ class Elaborator:
             return env[fname](*args, **kwargs)
         if fname == "sqrt":
             return _qfunc(args[0], math.sqrt, half_dim=True)
+        if fname in ("etched", "drawn"):
+            # etched(dim): the as-fabricated value of a drawn in-plane dimension,
+            # narrowed by 2 * process.etch_bias (the structural-etch CD loss per
+            # side).  drawn(dim) is the identity.  With bias 0 both are no-ops,
+            # so this only bites once a DRIE calibration sets the bias.
+            q = args[0]
+            if fname == "drawn" or not isinstance(q, Quantity):
+                return q
+            b = 2.0 * self.process.ctx.etch_bias * 1e-6      # um -> m
+            return Quantity(max(q.value - b, 0.05e-6), q.dim)
         if fname in ("abs",):
             q = args[0]
             return Quantity(abs(q.value), q.dim) if isinstance(q, Quantity) else q
