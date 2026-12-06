@@ -49,9 +49,9 @@ report  : derive/check/solve results with evaluated values
 ```
 
 CLI flags: `-o/--out <prefix>`, `-d/--device <name>` (which device to build),
-`--no-handle` (omit the substrate slab), `--fem` / `--fem-h <um>` (run the
-scikit-fem plane-stress modal FEM), `--fem-closure` (FEM-in-the-loop design
-closure), `-q/--quiet`.
+`--no-handle` (omit the substrate slab), `--fem` (run the device modal FEM +
+ROM through Ferma), `--fem-closure` (FEM-in-the-loop design closure),
+`-q/--quiet`.
 
 ## How it works
 
@@ -115,30 +115,33 @@ The pipeline mirrors the `soidlc` stages from the spec:
    suspended mass `m` from released DEVICE area × thickness × ρ, stiffness
    `k` from flexure `derive`s, and the resonant frequency
    `f0 = √(k/m)/2π`.
-9. **Built-in 2D FEM** (`fem2d.py`, opt-in via `--fem`) — a small pure-Python
-   plane-stress solver that verifies the lumped model against the actual
-   geometry. Each suspended island is meshed on a tensor grid of rectangles
-   (release holes are smeared into the mass density; comb fingers are lumped
-   as point masses on their backbone); everything under `anchored` shapes is
-   clamped — the boundary conditions come from the release analysis, not
-   from annotations. Elements are Q4 rectangles enriched with Wilson
-   incompatible modes (so slender flexure elements don't shear-lock), solved
-   with a banded Cholesky factorisation and inverse iteration for the lowest
-   modes. Validated against Euler–Bernoulli beam theory to <1% (see tests);
-   on the examples mode 1 lands within a few percent of the lumped f0:
+9. **Device FEM through Ferma** (`ferma_emit.py` + `ferma_fem.py`, opt-in via
+   `--fem`) — verifies the lumped model against the actual 3D geometry, solved
+   by [Ferma](https://github.com/AIOS2/ferma), the same engine soidlc drives for
+   the etch plasma. Each suspended island is emitted as a `.ferma` deck: every
+   DEVICE polygon extruded through the layer thickness, the `anchored` shapes
+   `fixed` at their bottom face (the boundary conditions come from the release
+   analysis, not from annotations), the material from the DEVICE layer. Ferma
+   meshes it natively (no gmsh) and solves the modal eigenproblem in full 3D, so
+   out-of-plane and torsional modes come out directly — and the same deck can
+   carry Ferma's `pull_in` and `harmonic` analyses. Comb fingers are not meshed
+   (their many thin solids would dominate the mesh); their mass is folded back
+   onto the backbones (§ *Device FEM through Ferma*). On the examples mode 1
+   lands within a few percent of the lumped f0:
 
    ```
-   fem    island #1: 1260 elements, 2904 free dof (h = 12 um)
-   fem    island #1 modes: 30.93 kHz, 753.96 kHz, 754.54 kHz
-   fem    mode 1 vs lumped f0: 30.93 kHz vs 29.15 kHz (+6.1%)
+   ferma  island #1: 86744-node, 25635-element 3D mesh
+   ferma  island #1 modes: 20.66 kHz, 109.18 kHz, 167.20 kHz
+   ferma  mode 1 vs lumped f0: 20.66 kHz vs 20.00 kHz (+3.3%)
    ```
 
-   `--fem-h <um>` controls the target element size (default 12 µm). The
-   solver earned its keep immediately: it exposed that the original
-   accelerometer suspensions overlapped the proof mass over half their
-   length (FEM read 2.8× the lumped frequency — exactly the ×8 stiffness of
-   the halved beams), which led to the outward-mirrored `corners()`
-   placement semantics.
+   Needs the external `ferma` binary (`FERMA=` or on `PATH`); without it the
+   step skips with a warning rather than failing the compile. The approach
+   earned its keep on the plane-stress solver that used to do this job: that
+   solver exposed that the original accelerometer suspensions overlapped the
+   proof mass over half their length (FEM read 2.8× the lumped frequency —
+   exactly the ×8 stiffness of the halved beams), which led to the
+   outward-mirrored `corners()` placement semantics.
 
 10. **Design closure** (`closure.py`, `metrics.py`) — the inverse-design
     stage: dimensions are *outputs*, not inputs. Every
@@ -190,8 +193,9 @@ The pipeline mirrors the `soidlc` stages from the spec:
     20 kHz target), with the lumped target internally retargeted to
     18.89 kHz. Total cost: ~9 s (two NM runs + three coarse modal solves).
 
-11. **Model order reduction** (`reduce.py`, runs with `--fem`) — the FEM
-    modes are projected into a behavioural model: each mode becomes one
+11. **Model order reduction** (`reduce.py`, runs with `--fem`) — the Ferma
+    modes (mass-normalised, read from its `result.vtk`) are projected into a
+    behavioural model: each mode becomes one
     oscillator `q̈ + 2ζωq̇ + ω²q = φᵀf`, and comb transducers couple in
     through modal participation factors measured at their rotor backbones.
     Transducer data (N, gap, overlap, drive axis, attachment) is re-derived
@@ -296,9 +300,10 @@ without touching the compiler.
 
 ### What the FEM validation actually caught
 
-The stiffness formulas above are checked against the scikit-fem solvers, and
-that check was not a formality. Three of the flexures were **rigid blocks**
-that every other check in the compiler passed:
+The stiffness formulas above are checked against the FEM (the plane-stress
+solver that used to ship here, now Ferma's 3D solve), and that check was not a
+formality. Three of the flexures were **rigid blocks** that every other check
+in the compiler passed:
 
 | element | first attempt | after |
 | --- | --- | --- |
@@ -346,9 +351,10 @@ A translational f_res would divide a torsional stiffness by a mass and
 return a meaningless number
 ```
 
-The teeter-totter accelerometer is validated against the 3D solid solver
-(`soidlc/fem/solid3d.py`), which is the only one that can see the mode at
-all: 3D mode 1 lands at 12430 Hz against a lumped 11319 Hz (+9.8%), and the
+The teeter-totter accelerometer is validated against a full-3D modal solve —
+Ferma now, the built-in `solid3d` solver before it was removed — which (unlike a
+plane-stress solver) can see the out-of-plane mode at all: the 3D mode 1 came
+out ~12.4 kHz against a lumped 11319 Hz (+9.8%), and the
 test also asserts the mode is genuinely antisymmetric about the hinge rather
 than merely close in frequency.
 
@@ -368,8 +374,8 @@ the DEVICE layer, a `modal` analysis — and `ferma_fem.FermaFEM.modal` runs
 
 ```
 python3 examples/ferma_fem_demo.py          # needs the ferma binary (FERMA=...)
-ferma  mode 1: 30.088 kHz        # vs plane-stress fem.modal 30.50 kHz (~1.3%)
-ferma  mode 2: 150.711 kHz       # an out-of-plane mode plane-stress cannot see
+ferma  mode 1: 30.088 kHz        # vs the (removed) plane-stress solver 30.50 kHz
+ferma  mode 2: 150.711 kHz       # an out-of-plane mode a plane-stress FEM cannot see
 ```
 
 The whole chain — modal frequencies, the mode shapes, and the ROM reduced from
@@ -387,8 +393,8 @@ the stiffness. That moves mode 1 from 30.99 kHz (fingers massless, +1.6%) to
 30.09 kHz (−1.3%), onto the right side of the plane-stress value. (Ferma has no
 point-mass element yet — [AIOS2/ferma#198](https://github.com/AIOS2/ferma/issues/198);
 once it lands, the lump becomes one `point_mass` instead of a grown box.) Being
-full 3D, Ferma also returns the out-of-plane mode at 151 kHz that the
-plane-stress solver is blind to, and the same deck can carry Ferma's MEMS
+full 3D, Ferma also returns the out-of-plane mode at 151 kHz that a 2D
+plane-stress FEM is blind to, and the same deck can carry Ferma's MEMS
 analyses — `pull_in` (snap-down voltage) and `harmonic` (admittance) — that the
 built-in solvers do not have.
 
@@ -747,7 +753,7 @@ the etch module back into the compiler:
   fixed summary. (Ferma gives the wafer fluxes; the feature-scale trench profile
   is this repo's level-set `drie.c`.)
 - `process.ctx.etch_bias = δ` then makes every primitive emit the narrowed
-  flexures/fingers (the capacitive gaps widen to match), the gmsh/skfem FEM sees
+  flexures/fingers (the capacitive gaps widen to match), the Ferma FEM sees
   them directly, and the lumped `derive k` sees them through a new `etched()`
   expression builtin (`k = n·E·t·etched(w)³/L³`). Default bias 0 is a no-op, so
   nothing changes until a calibration sets it.
