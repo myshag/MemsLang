@@ -61,33 +61,87 @@ class _VtkMesh:
         self.nodes = nodes
 
 
-def _parse_modal_vtk(path: str):
-    """Read a ferma_solve modal result.vtk: node coords (SI -> um, x/y only)
-    and the per-mode nodal displacement vectors (``VECTORS mode_k``)."""
+_VTK_CORNERS = {10: 4, 24: 4, 13: 6, 26: 6, 12: 8, 25: 8}   # cell type -> corners
+
+
+def _tetv(a, b, c, d):
+    ax, ay, az = a[0] - d[0], a[1] - d[1], a[2] - d[2]
+    bx, by, bz = b[0] - d[0], b[1] - d[1], b[2] - d[2]
+    cx, cy, cz = c[0] - d[0], c[1] - d[1], c[2] - d[2]
+    cross = (by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx)
+    return abs(ax * cross[0] + ay * cross[1] + az * cross[2]) / 6.0
+
+
+def _cell_volume(p):
+    """Volume of a tet (4), wedge (6) or hex (8) from its corner coords (m)."""
+    if len(p) == 4:
+        return _tetv(*p)
+    if len(p) == 6:                             # prism = 3 tets
+        return (_tetv(p[0], p[1], p[2], p[3]) + _tetv(p[1], p[2], p[3], p[4])
+                + _tetv(p[2], p[3], p[4], p[5]))
+    if len(p) == 8:                             # hex = 6 tets (corner 0 fan)
+        f = [(0, 1, 2), (0, 2, 3), (0, 1, 5), (0, 5, 4),
+             (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6),
+             (3, 0, 4), (3, 4, 7), (4, 5, 6), (4, 6, 7)]
+        c = (sum(q[0] for q in p) / 8, sum(q[1] for q in p) / 8,
+             sum(q[2] for q in p) / 8)
+        return sum(_tetv(p[a], p[b], p[cc], c) for a, b, cc in f)
+    return 0.0
+
+
+def _parse_modal_vtk(path: str, rho: float):
+    """Read a ferma_solve modal result.vtk and return the 2D node coords (um)
+    and the per-mode displacement vectors **mass-normalised** (phi^T M phi = 1).
+
+    writeModesVTK scales each mode to a max displacement of 1, so we recover the
+    normalisation from the generalised mass int(rho |phi|^2 dV), computed on the
+    volume mesh -- the scaling then cancels (phi_mass = phi_vtk / sqrt(that))."""
     with open(path) as f:
         toks = f.read().split()
     i, n = 0, len(toks)
-    coords, vecs = [], []
+    c2d, c3d, cells, ctypes, vecs = [], [], [], [], []
     while i < n:
         t = toks[i]
         if t == "POINTS":
-            npts = int(toks[i + 1])            # toks[i+2] == "double"
-            i += 3
+            npts = int(toks[i + 1]); i += 3
             for k in range(npts):
-                x = float(toks[i + 3 * k]); y = float(toks[i + 3 * k + 1])
-                coords.append((x * 1e6, y * 1e6))     # m -> um, 2D
+                x, y, z = (float(toks[i + 3 * k]), float(toks[i + 3 * k + 1]),
+                           float(toks[i + 3 * k + 2]))
+                c2d.append((x * 1e6, y * 1e6)); c3d.append((x, y, z))
             i += 3 * npts
+        elif t == "CELLS":
+            ncells, nints = int(toks[i + 1]), int(toks[i + 2]); i += 3
+            j = i
+            for _ in range(ncells):
+                m = int(toks[j]); cells.append([int(toks[j + 1 + q])
+                                                for q in range(m)]); j += 1 + m
+            i = j
+        elif t == "CELL_TYPES":
+            ncells = int(toks[i + 1]); i += 2
+            ctypes = [int(toks[i + k]) for k in range(ncells)]; i += ncells
         elif t == "VECTORS" and toks[i + 1].startswith("mode"):
-            npts = len(coords)
-            i += 3                              # VECTORS mode_k double
-            vec = [0.0] * (3 * npts)
-            for k in range(3 * npts):
-                vec[k] = float(toks[i + k])
-            vecs.append(vec)
+            npts = len(c2d); i += 3
+            vecs.append([float(toks[i + k]) for k in range(3 * npts)])
             i += 3 * npts
         else:
             i += 1
-    return coords, vecs
+    # generalised mass of each (max-1-scaled) mode, then normalise
+    for vec in vecs:
+        mgen = 0.0
+        for cell, ct in zip(cells, ctypes):
+            nc = _VTK_CORNERS.get(ct)
+            if not nc:
+                continue
+            idx = cell[:nc]
+            vol = _cell_volume([c3d[q] for q in idx])
+            phi2 = sum(vec[3 * q] ** 2 + vec[3 * q + 1] ** 2 + vec[3 * q + 2] ** 2
+                       for q in idx) / nc
+            mgen += rho * vol * phi2
+        if mgen > 0:
+            s = 1.0 / (mgen ** 0.5)
+            for k in range(len(vec)):
+                vec[k] *= s
+    return c2d, vecs
 
 
 class FermaFEM:
@@ -130,7 +184,7 @@ class FermaFEM:
             coords, vecs = (None, None)
             rv = os.path.join(out, "result.vtk")
             if os.path.exists(rv):
-                coords, vecs = _parse_modal_vtk(rv)
+                coords, vecs = _parse_modal_vtk(rv, proc.device().rho)
         return FermaModal(frequencies=list(res.get("frequencies", [])),
                           nodes=int(res.get("nodes", 0)),
                           elements=int(res.get("elements", 0)), deck=deck,
