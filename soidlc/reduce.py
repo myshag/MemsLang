@@ -25,13 +25,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from . import geometry as G
 from . import sast as A
 from .elaborate import _net_refs
-from .fem import FemMesh as Mesh2D
 from .units import Quantity
+
+if TYPE_CHECKING:                      # a mesh is anything with a .nodes list of
+    from .fem import FemMesh as Mesh2D  # (x_um, y_um); both FemMesh and
+else:                                  # ferma_fem's VTK adapter duck-type it,
+    Mesh2D = object                    # so reduce needs no scikit-fem at runtime
 
 EPS0 = 8.8541878128e-12
 MU_AIR = 1.85e-5            # Pa*s

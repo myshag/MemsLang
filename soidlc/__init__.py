@@ -70,7 +70,7 @@ def compile_source(src: str, device: Optional[str] = None,
     if fem:
         if fem_engine == "ferma":
             from . import ferma_fem
-            ferma_fem.analyze(elab, art, modes=3)
+            ferma_fem.analyze(elab, art, modes=3, out_prefix=out_prefix)
         else:
             from . import fem
             fem.analyze(elab, art, h=fem_h, plot_prefix=out_prefix)
