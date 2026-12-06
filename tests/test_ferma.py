@@ -66,6 +66,23 @@ class TestEmit(unittest.TestCase):
         self.assertEqual(fix_line.count(".zmin"), n_anchored)
         self.assertGreater(n_anchored, 0)
 
+    def test_lump_fingers_grows_backbones(self):
+        import re
+
+        def footprint(deck):
+            a = 0.0
+            for m in re.finditer(r"size: \[([-.\d]+) um, ([-.\d]+) um", deck):
+                a += float(m.group(1)) * float(m.group(2))
+            return a
+        drop = ferma_emit.device_modal_deck(self.ss, self.elab.process,
+                                            lump_fingers=False)
+        lump = ferma_emit.device_modal_deck(self.ss, self.elab.process,
+                                            lump_fingers=True)
+        # same solids (fingers never re-added as solids), but backbones grew to
+        # carry the finger mass -> larger total box footprint
+        self.assertEqual(lump.count("solid p"), drop.count("solid p"))
+        self.assertGreater(footprint(lump), footprint(drop) * 1.01)
+
     def test_general_polygon_uses_extrude(self):
         # a rotated/odd polygon should fall back to extrude(polygon(...))
         from soidlc import geometry as G

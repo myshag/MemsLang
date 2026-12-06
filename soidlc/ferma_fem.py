@@ -56,14 +56,17 @@ class FermaFEM:
               modes: int = 4, base_um: float = 28.0, refine_um: float = 5.0,
               refine_labels: Sequence[str] = ("beam",),
               drop_labels: Sequence[str] = ("finger",),
-              order: int = 2) -> FermaModal:
-        """Natural frequencies of one island, solved by Ferma."""
+              lump_fingers: bool = True, order: int = 2) -> FermaModal:
+        """Natural frequencies of one island, solved by Ferma.  By default the
+        comb-finger mass is lumped back onto the backbones (see
+        ``ferma_emit.device_modal_deck``)."""
         if not self.available():
             raise RuntimeError(
                 "ferma binary not found (set FERMA or put it on PATH)")
         deck = ferma_emit.device_modal_deck(
             shapes, proc, modes=modes, base_um=base_um, refine_um=refine_um,
-            refine_labels=refine_labels, drop_labels=drop_labels, order=order)
+            refine_labels=refine_labels, drop_labels=drop_labels,
+            lump_fingers=lump_fingers, order=order)
         with tempfile.TemporaryDirectory() as work:
             dk = os.path.join(work, "device.ferma")
             with open(dk, "w") as f:
