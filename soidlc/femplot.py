@@ -8,12 +8,16 @@ written through the PNG encoder in :mod:`soidlc.render`.
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from . import geometry as G
 from . import mesh as M3
-from .fem import FemMesh as Mesh2D
 from .render import render_mesh, write_png
+
+if TYPE_CHECKING:                      # type hint only; plot_allan (the only
+    from .fem import FemMesh as Mesh2D  # entry reduce calls) needs no mesh, so
+else:                                  # importing femplot pulls in no scikit-fem
+    Mesh2D = object
 
 BG = (24, 24, 30)
 EDGE = (70, 70, 82)

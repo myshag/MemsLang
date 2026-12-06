@@ -12,9 +12,11 @@ per-layer 2D geometry, and **extrudes the layer stack into a watertight 2.5D
 3D mesh**, which it exports as STL and OBJ/MTL plus an SVG top-view and a
 rendered PNG preview.
 
-The core compiler (parser, geometry kernel, 2.5D extruder, software renderer
-and exporters) is pure standard-library Python. The FEM layer (`--fem` /
-`--fem-closure`) additionally uses **scikit-fem** and **gmsh**.
+The core compiler (parser, geometry kernel, 2.5D extruder, software renderer,
+exporters, lumped model and design closure) is pure standard-library Python.
+The device FEM (`--fem` / `--fem-closure`) and the ROM run through
+**[Ferma](https://github.com/AIOS2/ferma)** (the external `ferma` binary) — no
+Python FEM library. (`numpy` is used only by the optional `--web` bundle.)
 
 | comb resonator | in-plane accelerometer |
 | --- | --- |
@@ -352,11 +354,12 @@ than merely close in frequency.
 
 ### Device FEM through Ferma
 
-soidlc already drives [Ferma](https://github.com/AIOS2/ferma) — the native
-multiphysics FEM language it is a MEMS front-end for — for the etch *plasma*
-(`plasma.py`). `ferma_emit.py` + `ferma_fem.py` drive it for the *structure*
-too, so the device FEM can run on the same engine instead of (or alongside)
-the built-in scikit-fem solvers. `ferma_emit.device_modal_deck` turns one
+The device FEM runs entirely through [Ferma](https://github.com/AIOS2/ferma),
+the native multiphysics FEM language soidlc is a MEMS front-end for — the same
+engine it drives for the etch *plasma* (`plasma.py`). There is no longer a
+built-in Python solver: **scikit-fem and gmsh have been removed**, and `--fem`,
+the ROM and `--fem-closure` all go through Ferma (the external `ferma` binary;
+set `FERMA` or put it on `PATH`). `ferma_emit.device_modal_deck` turns one
 suspended island into a `.ferma` deck — each DEVICE polygon extruded through
 the layer thickness (`box` for axis-aligned rects, `extrude(polygon(...))`
 otherwise), the anchored shapes `fixed` at their bottom face, the material from
@@ -369,7 +372,13 @@ ferma  mode 1: 30.088 kHz        # vs plane-stress fem.modal 30.50 kHz (~1.3%)
 ferma  mode 2: 150.711 kHz       # an out-of-plane mode plane-stress cannot see
 ```
 
-Mode 1 matches soidlc's own 2D plane-stress solver to ~1%. The comb fingers are
+The whole chain — modal frequencies, the mode shapes, and the ROM reduced from
+them — was validated against the scikit-fem solver that used to ship here, to
+~1–2% before that solver was removed: mode 1 30.09 vs 30.50 kHz, and the ROM's
+`m_eff` (5.90 vs 5.79 ng), BVD `Cm` and Brownian `ARW` all within 2%. The ROM
+reads the mode shapes from Ferma's `result.vtk` and mass-normalises them itself
+(Ferma writes them scaled to unit max, so `ferma_fem` recovers `φᵀMφ=1` from the
+generalised mass `∫ρφ²dV` on the mesh). The comb fingers are
 not meshed (their 48 thin solids otherwise dominate the native mesh); instead
 their **mass is lumped back onto the backbones** — each backbone box is grown so
 its added volume equals its fingers', which move rigidly with the shuttle in the
@@ -383,10 +392,11 @@ plane-stress solver is blind to, and the same deck can carry Ferma's MEMS
 analyses — `pull_in` (snap-down voltage) and `harmonic` (admittance) — that the
 built-in solvers do not have.
 
-This is wired into the compiler: `soidlc device.soidl --fem --fem-engine ferma`
-runs the device FEM through Ferma instead of the default scikit-fem solver
-(`--fem-engine skfem`); without the ferma binary the step is skipped with a
-warning rather than failing the compile.
+This is the compiler's only FEM path: `soidlc device.soidl --fem` runs the
+device modal analysis and ROM through Ferma; without the ferma binary the step
+is skipped with a warning rather than failing the compile, and the rest of the
+pipeline (parser, geometry, connectivity, lumped model, design closure, process
+simulation) stays pure-Python and needs no external binary.
 
 ## Process simulation (feature scale)
 
@@ -800,9 +810,10 @@ soidlc/
   lib/*.soidl    standard library, written in SOIDL (flexures, membranes)
   elaborate.py   hierarchy expansion, placement, model extraction
   connectivity.py electrical island extraction + net/isolate verification
-  fem2d.py       pure-Python plane-stress FEM (Q6 elements, modal/static)
-  reduce.py      model order reduction -> Python ODE / SPICE BVD / Verilog-A
-  femplot.py     mode-shape panels + deformed 3D renders
+  ferma_emit.py  emit a device island as a Ferma (.ferma) structural deck
+  ferma_fem.py   drive Ferma's 3D FEM (modal + mode shapes) for the device
+  reduce.py      model order reduction (from Ferma modes) -> ODE / SPICE / Verilog-A
+  femplot.py     Allan-deviation plot (mode-shape panels dropped with scikit-fem)
   geometry.py    2D polygon kernel
   mesh.py        triangulation + 2.5D extrusion (watertight grid mesher)
   build3d.py     stack-aware mesh assembly (anchors/box/handle)
@@ -824,8 +835,6 @@ soidlc/
   corner.py      convex-corner undercut + compensation structures
   assembly.py    cap-wafer bonding + sealed-cavity Q
   fab.py         as-fabricated model: DRIE CD bias folded back into the device
-  ferma_emit.py  emit a device island as a Ferma (.ferma) structural deck
-  ferma_fem.py   drive Ferma's 3D FEM (modal) for the device
 examples/        comb_resonator.soidl, accelerometer.soidl, gyroscope*.soidl,
                  etch_demo.py, koh_demo.py, corner_demo.py, crystal_demo.py,
                  wafer_demo.py, fab_demo.py, ferma_fem_demo.py
@@ -839,10 +848,12 @@ python3 -m venv .venv && .venv/bin/python -m pip install -e . pytest
 .venv/bin/python -m pytest tests/ -q
 ```
 
-The venv is not optional. Without `scikit-fem` and `gmsh` the compiler does
-not fail — it degrades quietly: `solve` and `require` stop being evaluated
-(`closure: spec metrics could not be evaluated`) and `comb_resonator` reports
-29 kHz instead of the 20 kHz it solves for.
+The core compiler — parser, geometry, connectivity, lumped model and **design
+closure** (`solve`/`require`) — is pure standard library and needs no venv;
+`comb_resonator` closes to its 20 kHz target with nothing installed. Only the
+device FEM and ROM (`--fem` / `--fem-closure`) need the external `ferma` binary
+(`FERMA=` or on `PATH`); without it those steps skip with a warning, and their
+tests skip too. The `numpy` above is only for the optional `--web` bundle.
 
 **Optional: `ngspice`.** `tests/test_rom_spice.py` hands the exported BVD
 netlist to a real circuit simulator and requires the resonance back within

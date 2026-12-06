@@ -204,7 +204,10 @@ def _modal_results(elab, mesh, n_modes, static_mask):
     dev = elab.process.device()
     if dev is None:
         return []
-    from .fem import solid3d
+    try:
+        from .fem import solid3d                   # removed with scikit-fem
+    except ImportError:
+        return []                                  # no 3D mode colouring then
     verts = mesh.vertices
     islands = _suspended_islands(elab)
     # z0 of the DEVICE layer in process coordinates (um) — shifts local mesh z
@@ -296,7 +299,10 @@ def _static_results(elab, mesh, cases, static_mask):
     if dev is None:
         return []
     E, nu, t = dev.E, dev.nu, dev.thickness * 1e-6
-    from . import fem
+    try:
+        from . import fem                          # removed with scikit-fem
+    except ImportError:
+        return []
     islands = _suspended_islands(elab)
     if not islands:
         return []

@@ -36,7 +36,7 @@ def compile_source(src: str, device: Optional[str] = None,
                    out_prefix: Optional[str] = None,
                    include_handle: bool = True,
                    fem: bool = False, fem_h: float = 12.0,
-                   fem_closure: bool = False, fem_engine: str = "skfem",
+                   fem_closure: bool = False, fem_engine: str = "ferma",
                    base_dir: Optional[str] = None) -> Artifacts:
     ast = parse(src)
     elab = Elaborator(ast, base_dir=base_dir)
@@ -68,12 +68,14 @@ def compile_source(src: str, device: Optional[str] = None,
                      "mtl": out_prefix + ".mtl"}
 
     if fem:
-        if fem_engine == "ferma":
-            from . import ferma_fem
-            ferma_fem.analyze(elab, art, modes=3, out_prefix=out_prefix)
-        else:
-            from . import fem
-            fem.analyze(elab, art, h=fem_h, plot_prefix=out_prefix)
+        if fem_engine not in ("ferma", "skfem"):
+            raise ValueError("unknown fem_engine %r" % fem_engine)
+        if fem_engine == "skfem":
+            art.warnings.append(
+                "fem: the scikit-fem engine was removed; using Ferma "
+                "(fem_engine='ferma')")
+        from . import ferma_fem
+        ferma_fem.analyze(elab, art, modes=3, out_prefix=out_prefix)
     return art
 
 

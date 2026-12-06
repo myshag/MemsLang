@@ -10,11 +10,12 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 
-# FEM layer uses scientific libraries; the core compiler (parser, geometry,
-# 2.5D extrusion, software renderer, exporters) remains pure standard library.
+# The core compiler (parser, geometry, 2.5D extrusion, software renderer,
+# exporters) is pure standard library.  The device FEM/ROM runs through Ferma
+# (the external `ferma` binary, github.com/AIOS2/ferma), not a Python library.
+# numpy is used only by the optional web-viewer bundle (`--web`).
 dependencies = [
-    "scikit-fem>=10",
-    "gmsh>=4.13",
+    "numpy>=1.23",
 ]
 
 [project.scripts]

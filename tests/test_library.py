@@ -18,6 +18,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, "examples")
 
 
+from soidlc.ferma_fem import FermaFEM  # noqa: E402
+_FERMA = unittest.skipUnless(FermaFEM().available(),
+    "needs the ferma binary (FEM/ROM run through Ferma)")
+
 class TestImportParsing(unittest.TestCase):
     def test_import_becomes_an_ast_node(self):
         ast = parse('import "flexures.soidl";\ndevice d { }')
@@ -440,6 +444,7 @@ class TestFoldedFlexureGeometry(unittest.TestCase):
                     "is short-circuited")
 
 
+@_FERMA
 class TestFoldedFlexureFEM(unittest.TestCase):
     """Validates the folded-flexure stiffness formula against plane-stress FEM.
 
@@ -560,6 +565,7 @@ class TestCompliantFlexures(unittest.TestCase):
 
 
 
+@_FERMA
 class TestSerpentineFEM(unittest.TestCase):
     """The serpentine's series behaviour, checked on a small probe device.
 
@@ -601,6 +607,7 @@ class TestSerpentineFEM(unittest.TestCase):
 
 
 
+@_FERMA
 class TestDETF(unittest.TestCase):
     """A DETF is distributed, not a mass on a spring.
 
@@ -1024,6 +1031,7 @@ class TestTorsion(unittest.TestCase):
 
 
 
+@_FERMA
 class TestTeeterTotter3D(unittest.TestCase):
     """The 2D plane-stress solver cannot see this mode at all.
 

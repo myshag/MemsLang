@@ -16,11 +16,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, "examples")
 
 
+from soidlc.ferma_fem import FermaFEM  # noqa: E402
+_FERMA = unittest.skipUnless(FermaFEM().available(),
+    "needs the ferma binary (FEM/ROM run through Ferma)")
+
 def _compile(name, **kw):
     with open(os.path.join(EX, f"{name}.soidl")) as f:
         return compile_source(f.read(), base_dir=EX, **kw)
 
 
+@_FERMA
 class TestTorsionalFemReporting(unittest.TestCase):
     """A plane-stress solver has no out-of-plane degree of freedom, so a
     torsional device's operating mode is invisible to it.  It still prints
@@ -50,6 +55,7 @@ class TestTorsionalFemReporting(unittest.TestCase):
         self.assertTrue([l for l in art.report if "vs lumped" in l])
 
 
+@_FERMA
 class TestRomSkipIsExplained(unittest.TestCase):
     def test_torsional_device_says_why_it_has_no_rom(self):
         art = _compile("micromirror", fem=True, fem_h=14.0)
@@ -70,6 +76,7 @@ class TestRomSkipIsExplained(unittest.TestCase):
                               if w.startswith("rom:")], [])
 
 
+@_FERMA
 class TestGapClosingRomIsQualified(unittest.TestCase):
     """A BVD model is linear.  A gap-closing pair is not -- its capacitance
     goes as 1/(g-x), and an RF switch is driven deliberately PAST pull-in.

@@ -19,6 +19,10 @@ EX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                   "examples")
 
 
+from soidlc.ferma_fem import FermaFEM  # noqa: E402
+_FERMA = unittest.skipUnless(FermaFEM().available(),
+    "needs the ferma binary (FEM/ROM run through Ferma)")
+
 class TestUnits(unittest.TestCase):
     def test_length_conversion(self):
         q = make_quantity(200, "um")
@@ -235,6 +239,7 @@ class TestClosure(unittest.TestCase):
         self.assertFalse([l for l in art.report if "closure" in l])
         self.assertEqual(art.errors, [])
 
+    @_FERMA
     def test_fem_in_the_loop_calibration(self):
         """With --fem-closure the spec must be met by the FEM-predicted
         frequency, not the lumped estimate."""
@@ -252,6 +257,7 @@ class TestClosure(unittest.TestCase):
         self.assertLess(art.model["f0"].value, 19.6e3)
 
 
+@_FERMA
 class TestFEM(unittest.TestCase):
     """Validate the scikit-fem plane-stress solver against beam theory."""
 
@@ -330,6 +336,7 @@ class TestFEM(unittest.TestCase):
                 self.assertGreater(h, 100)
 
 
+@_FERMA
 class TestROM(unittest.TestCase):
     """The generated behavioural models must agree with the FEM they came
     from: ring-down of the ODE model reproduces mode 1, and the SPICE BVD
