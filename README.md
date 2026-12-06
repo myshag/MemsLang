@@ -365,20 +365,23 @@ the DEVICE layer, a `modal` analysis — and `ferma_fem.FermaFEM.modal` runs
 
 ```
 python3 examples/ferma_fem_demo.py          # needs the ferma binary (FERMA=...)
-ferma  modal: 78501-node, 23285-element 3D mesh
-ferma  mode 1: 30.988 kHz        # vs plane-stress fem.modal 30.50 kHz (~1.6%)
-ferma  mode 2: 154.329 kHz       # an out-of-plane mode plane-stress cannot see
+ferma  mode 1: 30.088 kHz        # vs plane-stress fem.modal 30.50 kHz (~1.3%)
+ferma  mode 2: 150.711 kHz       # an out-of-plane mode plane-stress cannot see
 ```
 
-Mode 1 matches soidlc's own 2D plane-stress solver within a couple of percent
-(the difference is the comb-finger mass — Ferma drops the many thin finger
-solids, the plane-stress solver lumps them as point mass). Being full 3D, Ferma
-also returns the out-of-plane mode at 154 kHz that the plane-stress solver is
-blind to, and the same deck can carry Ferma's MEMS analyses — `pull_in`
-(snap-down voltage) and `harmonic` (admittance) — that the built-in solvers do
-not have. The comb fingers are dropped from the deck for now (their 48 thin
-solids otherwise dominate the native mesh); lumping their mass back is the next
-refinement.
+Mode 1 matches soidlc's own 2D plane-stress solver to ~1%. The comb fingers are
+not meshed (their 48 thin solids otherwise dominate the native mesh); instead
+their **mass is lumped back onto the backbones** — each backbone box is grown so
+its added volume equals its fingers', which move rigidly with the shuttle in the
+fundamental mode while the stiff backbone far from the flexures barely changes
+the stiffness. That moves mode 1 from 30.99 kHz (fingers massless, +1.6%) to
+30.09 kHz (−1.3%), onto the right side of the plane-stress value. (Ferma has no
+point-mass element yet — [AIOS2/ferma#198](https://github.com/AIOS2/ferma/issues/198);
+once it lands, the lump becomes one `point_mass` instead of a grown box.) Being
+full 3D, Ferma also returns the out-of-plane mode at 151 kHz that the
+plane-stress solver is blind to, and the same deck can carry Ferma's MEMS
+analyses — `pull_in` (snap-down voltage) and `harmonic` (admittance) — that the
+built-in solvers do not have.
 
 ## Process simulation (feature scale)
 

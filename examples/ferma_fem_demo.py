@@ -34,8 +34,8 @@ for ln in res.report():
 
 print("""
 vs soidlc's 2D plane-stress solver (fem.modal): mode 1 ~30.5 kHz.
-   mode 1 now matches within <1%: the comb-finger mass is lumped back onto the
-   backbones (each backbone box is grown so its added volume equals its fingers'
-   -- they move rigidly with the shuttle, and the stiff backbone far from the
-   flexures barely changes the stiffness). Ferma's 2nd mode is an OUT-OF-PLANE
-   mode the plane-stress solver cannot see at all.""")
+   Lumping the comb-finger mass back onto the backbones (each backbone box grown
+   so its added volume equals its fingers') moves Ferma's mode 1 from 30.99 kHz
+   (fingers massless, +1.6%) to 30.09 kHz (-1.3%) -- onto the right side of the
+   plane-stress value, the two 3D-vs-2D formulations now agreeing to ~1%.
+   Ferma's 2nd mode is an OUT-OF-PLANE mode the plane-stress solver cannot see.""")
