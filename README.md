@@ -350,6 +350,36 @@ all: 3D mode 1 lands at 12430 Hz against a lumped 11319 Hz (+9.8%), and the
 test also asserts the mode is genuinely antisymmetric about the hinge rather
 than merely close in frequency.
 
+### Device FEM through Ferma
+
+soidlc already drives [Ferma](https://github.com/AIOS2/ferma) — the native
+multiphysics FEM language it is a MEMS front-end for — for the etch *plasma*
+(`plasma.py`). `ferma_emit.py` + `ferma_fem.py` drive it for the *structure*
+too, so the device FEM can run on the same engine instead of (or alongside)
+the built-in scikit-fem solvers. `ferma_emit.device_modal_deck` turns one
+suspended island into a `.ferma` deck — each DEVICE polygon extruded through
+the layer thickness (`box` for axis-aligned rects, `extrude(polygon(...))`
+otherwise), the anchored shapes `fixed` at their bottom face, the material from
+the DEVICE layer, a `modal` analysis — and `ferma_fem.FermaFEM.modal` runs
+`ferma build → mesh (native) → solve` and reads the natural frequencies:
+
+```
+python3 examples/ferma_fem_demo.py          # needs the ferma binary (FERMA=...)
+ferma  modal: 78501-node, 23285-element 3D mesh
+ferma  mode 1: 30.988 kHz        # vs plane-stress fem.modal 30.50 kHz (~1.6%)
+ferma  mode 2: 154.329 kHz       # an out-of-plane mode plane-stress cannot see
+```
+
+Mode 1 matches soidlc's own 2D plane-stress solver within a couple of percent
+(the difference is the comb-finger mass — Ferma drops the many thin finger
+solids, the plane-stress solver lumps them as point mass). Being full 3D, Ferma
+also returns the out-of-plane mode at 154 kHz that the plane-stress solver is
+blind to, and the same deck can carry Ferma's MEMS analyses — `pull_in`
+(snap-down voltage) and `harmonic` (admittance) — that the built-in solvers do
+not have. The comb fingers are dropped from the deck for now (their 48 thin
+solids otherwise dominate the native mesh); lumping their mass back is the next
+refinement.
+
 ## Process simulation (feature scale)
 
 Alongside the device pipeline there is a family of feature-scale **fabrication**
@@ -786,9 +816,11 @@ soidlc/
   corner.py      convex-corner undercut + compensation structures
   assembly.py    cap-wafer bonding + sealed-cavity Q
   fab.py         as-fabricated model: DRIE CD bias folded back into the device
+  ferma_emit.py  emit a device island as a Ferma (.ferma) structural deck
+  ferma_fem.py   drive Ferma's 3D FEM (modal) for the device
 examples/        comb_resonator.soidl, accelerometer.soidl, gyroscope*.soidl,
                  etch_demo.py, koh_demo.py, corner_demo.py, crystal_demo.py,
-                 wafer_demo.py, fab_demo.py
+                 wafer_demo.py, fab_demo.py, ferma_fem_demo.py
 tests/           unittest suite (units, parsing, watertight meshes, FEM, etch, e2e)
 ```
 
