@@ -36,7 +36,7 @@ def compile_source(src: str, device: Optional[str] = None,
                    out_prefix: Optional[str] = None,
                    include_handle: bool = True,
                    fem: bool = False, fem_h: float = 12.0,
-                   fem_closure: bool = False,
+                   fem_closure: bool = False, fem_engine: str = "skfem",
                    base_dir: Optional[str] = None) -> Artifacts:
     ast = parse(src)
     elab = Elaborator(ast, base_dir=base_dir)
@@ -68,8 +68,12 @@ def compile_source(src: str, device: Optional[str] = None,
                      "mtl": out_prefix + ".mtl"}
 
     if fem:
-        from . import fem
-        fem.analyze(elab, art, h=fem_h, plot_prefix=out_prefix)
+        if fem_engine == "ferma":
+            from . import ferma_fem
+            ferma_fem.analyze(elab, art, modes=3)
+        else:
+            from . import fem
+            fem.analyze(elab, art, h=fem_h, plot_prefix=out_prefix)
     return art
 
 

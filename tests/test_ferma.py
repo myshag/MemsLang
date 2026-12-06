@@ -100,6 +100,20 @@ class TestDriver(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fem.modal(ss, elab.process)
 
+    def test_analyze_skips_without_binary(self):
+        # the --fem-engine ferma step warns and is skipped, never crashes
+        elab, _ = _island()
+
+        class _Art:
+            report = []
+            warnings = []
+            model = {}
+        art = _Art()
+        ferma_fem.analyze(elab, art,
+                          ferma=ferma_fem.FermaFEM(ferma="/nonexistent/ferma"))
+        self.assertTrue(any("ferma" in w.lower() for w in art.warnings))
+        self.assertEqual(art.report, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

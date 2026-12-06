@@ -383,6 +383,11 @@ plane-stress solver is blind to, and the same deck can carry Ferma's MEMS
 analyses — `pull_in` (snap-down voltage) and `harmonic` (admittance) — that the
 built-in solvers do not have.
 
+This is wired into the compiler: `soidlc device.soidl --fem --fem-engine ferma`
+runs the device FEM through Ferma instead of the default scikit-fem solver
+(`--fem-engine skfem`); without the ferma binary the step is skipped with a
+warning rather than failing the compile.
+
 ## Process simulation (feature scale)
 
 Alongside the device pipeline there is a family of feature-scale **fabrication**

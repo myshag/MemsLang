@@ -103,3 +103,44 @@ def modal_device(elab, ferma: Optional[FermaFEM] = None, **kw) -> FermaModal:
     if ss is None:
         raise ValueError("no suspended island to analyse")
     return (ferma or FermaFEM()).modal(ss, elab.process, **kw)
+
+
+def analyze(elab, art, ferma: Optional[FermaFEM] = None, modes: int = 3,
+            **kw) -> None:
+    """Pipeline hook mirroring :func:`soidlc.fem.analyze`, but solved by Ferma:
+    modal FEM of every suspended island, appended to the report and compared
+    with the lumped ``f0``.  A drop-in for the ``--fem`` step (``fem_engine=
+    "ferma"``).  Needs the ferma binary; without it the step is skipped with a
+    warning rather than failing the compile."""
+    ff = ferma or FermaFEM()
+    if not ff.available():
+        art.warnings.append(
+            "fem(ferma): ferma binary not found (set FERMA or use the default "
+            "scikit-fem engine); skipping the Ferma FEM")
+        return
+    if elab.process.device() is None:
+        return
+    f0 = art.model.get("f0")
+    f0v = (f0.value if hasattr(f0, "value") else f0) if f0 is not None else None
+    for cid, ss in getattr(elab, "islands", []):
+        if not (any(s.mech == "anchored" for s in ss)
+                and any(s.mech == "released" for s in ss)):
+            continue
+        try:
+            res = ff.modal(ss, elab.process, modes=modes, **kw)
+        except (RuntimeError, ValueError) as e:
+            art.warnings.append("fem(ferma): island #%d not solved: %s"
+                                % (cid, str(e).splitlines()[0][:120]))
+            continue
+        art.report.append("ferma  island #%d: %d-node, %d-element 3D mesh"
+                          % (cid, res.nodes, res.elements))
+        if not res.frequencies:
+            continue
+        art.report.append(
+            "ferma  island #%d modes: %s" % (cid, ", ".join(
+                "%.2f kHz" % (f / 1e3) for f in res.frequencies)))
+        if f0v:
+            m1 = res.frequencies[0]
+            art.report.append(
+                "ferma  mode 1 vs lumped f0: %.2f kHz vs %.2f kHz (%+.1f%%)"
+                % (m1 / 1e3, f0v / 1e3, 100 * (m1 / f0v - 1)))
