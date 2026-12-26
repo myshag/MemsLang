@@ -736,56 +736,84 @@ inclined-{111} self-limiting that spares a perfectly ⟨110⟩-aligned edge —
 faithful mask-edge undercut needs explicit facet tracking, which the lookup
 kernel here does not do.
 
-### As-fabricated device model (process → device)
+### As-fabricated device model (`recipe`)
 
-The device pipeline draws geometry *as intended*. A DRIE etch, though, moves
-every silicon/air sidewall in by a lateral CD bias, so a drawn flexure comes out
-`2·δ` narrower — and because a bending flexure's stiffness goes as width³, a
-sub-tenth-micron CD loss is a several-percent frequency error, the dominant
-as-fabricated effect in a comb/flexure MEMS. `soidlc.fab` closes the loop from
-the etch module back into the compiler:
+A DRIE etch moves every silicon/air sidewall by a lateral CD bias `δ`, so a
+drawn flexure comes out `2·δ` narrower, and as its stiffness goes as width³, a
+sub-tenth-micron loss is a several-percent frequency error. A process says how
+its DEVICE layer is etched in a `recipe`, named after the mask. Either as
+measured on the wafer:
 
-- `fab.calibrate(fluxes, …)` runs the flux-driven DRIE model on a representative
-  trench and reads the lateral CD bias off the etched vs drawn opening;
-  `fab.calibrate_recipe(recipe, …)` takes it one step further back — a
-  `BoschProcess` whose plasma is a `FermaPlasma` runs each step through
-  [Ferma](https://github.com/AIOS2/ferma)'s ICP solver (`ferma`/`ferma_icp`,
-  live when the binaries are present, else its cache), so the CD bias follows
-  the recipe's actual coil power, pressure, flow and passivation time — not a
-  fixed summary. (Ferma gives the wafer fluxes; the feature-scale trench profile
-  is this repo's level-set `drie.c`.)
-- `process.ctx.etch_bias = δ` then makes every primitive emit the narrowed
-  flexures/fingers (the capacitive gaps widen to match), the Ferma FEM sees
-  them directly, and the lumped `derive k` sees them through a new `etched()`
-  expression builtin (`k = n·E·t·etched(w)³/L³`). Default bias 0 is a no-op, so
-  nothing changes until a calibration sets it.
-
-Because closure re-elaborates through the same path, setting the bias *before*
-design closure makes it solve pre-compensated drawn dimensions — draw the naive
-value and the etched part misses spec; draw the compensated value and the etched
-part lands on target (`python3 examples/fab_demo.py`):
-
-```
-1. CD bias vs recipe (recipe -> Ferma ICP plasma -> feature-scale etch):
-   passivation 10 s -> CD bias +0.000 um/side   (vertical etch)
-   passivation  5 s -> CD bias +0.100 um/side   (shorter passivation loses CD)
-2. comb resonator:  f0 as-drawn = 29163 Hz,  as-fabricated = 27102 Hz  (-7.07%)
-3. closure for a 20 kHz target:
-   ignoring the etch:  draw S.L = 282.4 um  ->  etched part is 18469 Hz (-7.7% off)
-   etch-aware closure: draw S.L = 269.1 um  ->  etched part is 19997 Hz (on target)
+```soidl
+process soi15 {
+  ...
+  recipe SOID { cd_bias = 0.10 um within 0.03 um }    // per side, + = lost silicon
+}
 ```
 
-So the same spec now flows spec → topology → **process** → as-fabricated device
-→ characteristics, with the drawn layout pre-distorted so the *fabricated* part
-meets the spec. (The width bias is applied to the free-sidewall dimensions of
-flexures and comb fingers; junction lengths stay as-drawn so anchors keep their
-connection.)
+or as run on the tool, and the compiler computes the bias
+(`examples/fabricated_resonator.soidl`):
+
+```soidl
+  recipe SOID {
+    reactor     = icp180;          // or bosch: the reactor models in soidlc/reactors
+    coil        = 700 W;
+    cycles      = 50;
+    film_growth = 0.70;            // the tool's film against the model's (default 1)
+    trench      = 3 um;            // the gap the bias is computed for
+    mask_thickness = 2 um;         // the default
+    etch        { time = 8 s;  flow = 100 sccm;  pressure = 40 mTorr;  bias = 25 W }
+    passivation { time = 8 s within 2%;  flow = 100 sccm;  pressure = 30 mTorr }
+  }
+```
+
+A step's `bias` is the platen's power (`W`) or the measured voltage (`V`).
+`within` gives any value a tolerance, as a share or an amount.
+
+**What the compiler does with it** (`fab.py`):
+
+- The geometry, the models and the FEM are those of the etched device, so
+  `solve` finds the *drawn* dimensions that put the *etched* part on target. The
+  GDSII and the `drie` rules stay with the drawing.
+- The range of the bias is the worst case: every value with a tolerance is moved
+  to both ends alone and the shifts add up. The drawn device is then evaluated at
+  both ends of the range, and a `require` that fails there is an error.
+- An etch that does not reach the oxide is an error; a gap in the layout narrower
+  than `trench` is a warning.
+
+```
+fab    recipe SOID on icp180: a 3 um trench is etched 15.0 of 15.0 um deep, taper +0.27 deg
+fab    computed CD bias -0.039 um/side; the grid makes it uncertain by 0.055 um
+fab    passivation.time within 2%: CD bias -0.018 .. +0.022 um
+closure: solved S.L = 349.538 um  [f_res(M, S) == f0_target; residual -0.00%, ok]
+fab    at a CD bias of -0.111 um/side: f = 20791.2 [freq]
+fab    at a CD bias of +0.039 um/side: f = 19169.5 [freq]
+```
+
+**How far to trust a computed bias.** It is the trench's mean width over its
+depth on 60 cells across, and the difference from 40 cells goes into the range.
+Coarser grids are useless here (a 3 µm trench 15 µm deep: +0.87 µm on 20 cells,
++0.14 on 30, +0.02 on 40, -0.04 on 60). The bias itself has not been compared
+with a measurement, only the etch model's depths, scallops and wall angles
+([above](#process-simulation-feature-scale)), and one bias stands for all gaps.
+Where a measured `cd_bias` exists, use it.
+
+The two steps of Zhang et al.'s recipe come solved (`reactors/solved`); any other
+coil power, pressure, flow or bias needs the `ferma` and `ferma_icp` binaries,
+minutes per plasma. Times, cycles and `film_growth` do not. Plasmas and etches
+are kept in `~/.cache/soidlc` (or `SOIDLC_CACHE`).
+
+In expressions `etched(w)` is a drawn width as etched and `etched_gap(g)` a gap;
+use them in a component's own `derive k`. The bias moves the faces of beams,
+fingers, springs, rings, gap-closing plates and release holes. The outlines of
+plates, disks, bars and anchors stay as drawn, so that parts keep touching.
+`python3 examples/fab_demo.py` compares the design with and without the recipe.
 
 ## Supported SOIDL subset (v0.1)
 
 Implemented: `import "name.soidl";` (top level only, resolved against the
 importing file then the bundled `soidlc/lib/`), `process { stack / masks /
-rules }`, `component(params) { port, derive, geometry, check }`,
+rules / recipe }`, `component(params) { port, derive, geometry, check }`,
 `device { inst, net, isolate, constraint, check, solve }`; `repeat` loops,
 `array`, placement/attachment (with automatic orientation:
 `attach (rotor -> M.top)` rotates the comb so the rotor faces the plate),
@@ -851,8 +879,8 @@ masks {
 
 **Polarity.** On `etch(DEVICE)` and `deposit(METAL)` a polygon is material that
 stays; on a `backside` etch it is the opening. Compare this with the foundry's
-convention before sending a file. The layout is the one *drawn*: an
-as-fabricated geometry (`etch_bias` set) is refused. GDSII has no holes, so
+convention before sending a file. The layout is the one *drawn*, also
+when the process has a `recipe`. GDSII has no holes, so
 perforated plates and rings are cut into abutting trapezoids. The backside mask
 is in top-view coordinates, not mirrored.
 

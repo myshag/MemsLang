@@ -120,6 +120,12 @@ def _worst(found: List[Narrow]) -> str:
     return f"{v.width:.3g} um in {who} at ({v.at[0]:.1f}, {v.at[1]:.1f}) um{more}"
 
 
+def narrow_gaps(shapes: List[G.Shape], limit: float) -> str:
+    """The narrowest gap under ``limit`` um and where it is; "" if none."""
+    found = narrow(_Layout(shapes), limit, gaps=True)
+    return _worst(found) if found else ""
+
+
 def check(shapes: List[G.Shape], thickness: float, rules: dict
           ) -> Tuple[List[str], List[str]]:
     """(errors, report lines) for the ``drie`` rules, all lengths in um."""

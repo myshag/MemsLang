@@ -43,10 +43,14 @@ def _load_lib():
     if need:
         for cc in ("gcc", "cc", "clang"):
             try:
+                # built aside and moved into place: another process may be
+                # loading it
+                tmp = "%s.%d" % (_SO, os.getpid())
                 subprocess.run(
                     [cc, "-O3", "-fopenmp", "-shared", "-fPIC",
-                     *_SRCS, "-o", _SO, "-lm"],
+                     *_SRCS, "-o", tmp, "-lm"],
                     check=True, capture_output=True)
+                os.replace(tmp, _SO)
                 break
             except (FileNotFoundError, subprocess.CalledProcessError):
                 continue
@@ -400,6 +404,34 @@ def _row_width(res, ic, j):
     while ri < nx - 1 and phi[ri + 1 + nx * j] > 0:
         ri += 1
     return (ri - li + 1) * dx
+
+
+def mean_width(res: EtchResult, k: int = 0) -> float:
+    """Width of opening ``k``'s trench averaged over its depth (um), the walls
+    placed between the cells' centres by interpolation (``widths`` counts
+    whole cells at mid-depth and is never under the mask's opening)."""
+    nx, dx, phi = res.nx, res.dx, res.phi
+    x0, x1 = res.openings[k]
+    ic = int(0.5 * (x0 + x1) / dx)
+    total, rows = 0.0, 0
+    for j in range(res.nz - 1, -1, -1):         # up from the bottom
+        row = phi[nx * j:nx * (j + 1)]
+        if row[ic] <= 0:
+            if rows:
+                break
+            continue
+        if rows * dx >= res.depths[k]:          # the mask's opening
+            break
+        li = ri = ic
+        while li > 0 and row[li - 1] > 0:
+            li -= 1
+        while ri < nx - 1 and row[ri + 1] > 0:
+            ri += 1
+        left = li - (row[li] / (row[li] - row[li - 1]) if li > 0 else 0.5)
+        right = ri + (row[ri] / (row[ri] - row[ri + 1]) if ri < nx - 1 else 0.5)
+        total += (right - left) * dx
+        rows += 1
+    return total / rows if rows else 0.0
 
 
 def _taper(res, j0, ic, jdeep):

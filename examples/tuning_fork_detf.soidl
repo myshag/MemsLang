@@ -32,7 +32,7 @@ process soi25 {
 component detf_tines(L = 400 um, w = 6 um, gap = 20 um) {
   mech port fixed, tine;
 
-  derive k.x = 32 * (process.DEVICE.E * process.DEVICE.thickness * w^3) / L^3;
+  derive k.x = 32 * (process.DEVICE.E * process.DEVICE.thickness * etched(w)^3) / L^3;
 
   geometry {
     beam(L, w, dir = y) at (0 - gap/2 - w/2, 0);

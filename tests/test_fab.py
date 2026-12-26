@@ -1,126 +1,237 @@
-"""As-fabricated model tests: the structural-etch CD bias folded back into the
-device.  The mechanism (narrowed flexures), the lumped frequency shift, the
-``etched()`` builtin, and calibrating the bias from a real DRIE run.
-"""
-import json
+"""As-fabricated model: the CD bias of the structural etch in the geometry and
+the models, and the `recipe` of a process that sets it, with its tolerances."""
+import math
 import os
+import re
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from soidlc import etch, fab, plasma                        # noqa: E402
-from soidlc.parser import parse                             # noqa: E402
-from soidlc.elaborate import Elaborator                     # noqa: E402
+from soidlc import compile_source, etch, fab, plasma         # noqa: E402
+from soidlc.elaborate import ElabError, Elaborator           # noqa: E402
+from soidlc.parser import parse                              # noqa: E402
+from soidlc.primitives import PRIMITIVES, PrimitiveCtx       # noqa: E402
+from soidlc.recipe_physics import zhang2023                  # noqa: E402
 
-_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 _EX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                   "examples", "comb_resonator.soidl")
+                   "examples")
 
 
-def _summary(step):
-    with open(os.path.join(_DATA, step + "_icp.json")) as f:
-        return json.load(f)
-
-
-def _fluxes():
-    return etch.BoschFluxes.from_plasmas(
-        plasma.etch_plasma(_summary("icp180_etch")),
-        plasma.passivation_plasma(_summary("icp180_passivation")))
-
-
-def _src():
-    with open(_EX) as f:
+def _src(name="comb_resonator"):
+    with open(os.path.join(_EX, name + ".soidl")) as f:
         return f.read()
 
 
-def _elab(bias=0.0):
-    e = Elaborator(parse(_src()))
+def _with(recipe):
+    """fabricated_resonator with another recipe body."""
+    return re.sub(r"recipe SOID \{.*?\n  \}\n",
+                  lambda _: "recipe SOID { %s }\n" % recipe,
+                  _src("fabricated_resonator"), flags=re.S)
+
+
+def _elab(bias=0.0, src=None):
+    e = Elaborator(parse(src or _src()))
     e.process.ctx.etch_bias = bias
     return e, e.elaborate_device(None)
 
 
-def _min_beam_w(res):
-    ws = []
-    for s in res.shapes:
-        if s.layer == "DEVICE" and "beam" in s.label:
-            x0, y0, x1, y1 = s.polygon.bbox()
-            ws.append(min(x1 - x0, y1 - y0))
-    return min(ws) if ws else None
-
-
 def _f0(res):
-    v = res.model.get("f0")
-    return v.value if hasattr(v, "value") else v
+    return res.model["f0"].value
+
+
+def _fluxes(**kw):
+    """Zhang et al.'s recipe, their film: its plasma comes solved."""
+    return zhang2023(plasma=plasma.FermaPlasma(
+        ferma="/none", ferma_icp="/none", etch_reactor=plasma.ICP180_ETCH,
+        passivation_reactor=plasma.ICP180_PASSIVATION),
+        **kw).fluxes().growth_scaled(0.7)
 
 
 class TestBiasMechanism(unittest.TestCase):
     def test_flexure_narrows_by_two_bias(self):
-        _, a = _elab(0.0)
-        _, b = _elab(0.25)
-        self.assertAlmostEqual(_min_beam_w(a) - _min_beam_w(b), 0.5, places=2)
-
-    def test_bias_zero_is_identity(self):
-        self.assertAlmostEqual(_f0(_elab(0.0)[1]), _f0(_elab(0.0)[1]), places=6)
+        def w(res):
+            return min(min(x1 - x0, y1 - y0) for x0, y0, x1, y1 in (
+                s.polygon.bbox() for s in res.shapes if "beam" in s.label))
+        self.assertAlmostEqual(w(_elab(0.0)[1]) - w(_elab(0.25)[1]), 0.5, 6)
 
     def test_lumped_f0_drops_and_is_monotonic(self):
-        f = [_f0(_elab(b)[1]) for b in (0.0, 0.05, 0.1, 0.2)]
-        self.assertTrue(all(f[i] > f[i + 1] for i in range(len(f) - 1)), f)
+        f = [_f0(_elab(b)[1]) for b in (-0.1, 0.0, 0.05, 0.1, 0.2)]
+        self.assertEqual(f, sorted(f, reverse=True))
         # 0.1 um/side on a 4 um flexure is several percent (k ~ w^3);
         # that the lumped k moved at all proves derive's etched(w) is live
-        self.assertLess(f[2] / f[0], 0.95)
+        self.assertLess(f[3] / f[1], 0.95)
+
+    def test_every_silicon_primitive_loses_area(self):
+        # an anchor and a stop are blocks far wider than the bias; a trench,
+        # pads and tracks are not the structural etch's
+        args = {"beam": (100, 4), "plate": (100, 100)}
+        for name in ("beam", "plate", "comb", "meander", "parallel_plate",
+                     "chevron", "hot_arm", "ring", "disk"):
+            area = [sum(s.polygon.area() for s in PRIMITIVES[name](
+                args.get(name, ()), {}, PrimitiveCtx(etch_bias=b)))
+                for b in (0.0, 0.2)]
+            self.assertLess(area[1], area[0], name)
+
+    def test_parallel_plate_gap_opens_by_two_bias(self):
+        def gap(b):
+            ss = PRIMITIVES["parallel_plate"]((), {"g": 3}, PrimitiveCtx(etch_bias=b))
+            box = {s.label: s.polygon.bbox() for s in ss}
+            # and the plates stay on their bars
+            self.assertAlmostEqual(box["rotor_plate"][1],
+                                   box["plate_rotor_bar"][3], 9)
+            return box["stator_plate"][1] - box["rotor_plate"][3]
+        self.assertAlmostEqual(gap(0.0), 3.0, 9)
+        self.assertAlmostEqual(gap(0.2), 3.4, 9)
+
+    def test_design_rules_look_at_the_drawing(self):
+        # combs drawn at 2 um: too narrow for 25 / 12 even if etching opens them
+        src = _src().replace("aspect_ratio_max = 20", "aspect_ratio_max = 12")
+        e, _ = _elab(0.2, src)
+        self.assertTrue(any("aspect_ratio_max" in x for x in e.errors))
 
 
 class TestCalibrate(unittest.TestCase):
-    def test_drie_gives_positive_cd_bias(self):
-        bias = fab.calibrate(_fluxes(), trench_w=2.0, depth=8.0, dx=0.15)
-        self.assertGreater(bias.lateral_um, 0.0)           # DRIE widens the gap
-        self.assertLess(bias.lateral_um, 1.0)
-        self.assertGreater(bias.trench_etched_um, bias.trench_drawn_um)
+    def test_mean_width_resolves_less_than_a_cell(self):
+        nx, nz, dx = 40, 30, 0.1
+        for half in (0.52, 0.55, 0.58):            # walls inside a cell
+            phi = [half - abs((i + 0.5) * dx - 2.0) if j < 25 else -1.0
+                   for j in range(nz) for i in range(nx)]
+            r = etch.EtchResult(phi, nx, nz, dx, nz, [(1.5, 2.5)], depths=[2.0])
+            self.assertAlmostEqual(etch.mean_width(r), 2 * half, 9)
 
-    def test_report_nonempty(self):
-        bias = fab.CDBias(0.1, -0.5, 2.0, 2.2, 10.0)
-        self.assertTrue(any("CD bias" in ln for ln in bias.report()))
+    def test_an_etch_that_stops_short_says_so(self):
+        # the published 10 s passivation does not take a 2 um trench down
+        b = fab.calibrate(_fluxes(cycles=20), trench_w=2.0, depth=10.0, dx=0.1)
+        self.assertFalse(b.reached_box)
+        self.assertLess(b.depth_um, 9.0)
 
-
-class _CachedICP180Plasma:
-    """Stands in for FermaPlasma without the ferma binaries: returns the
-    pre-solved icp180 step plasmas (so recipe.fluxes() works deterministically).
-    The recipe-params arguments are accepted and ignored, as a cache hit would."""
-    def etch(self, *a, **k):
-        return plasma.etch_plasma(_summary("icp180_etch"))
-
-    def passivation(self, *a, **k):
-        return plasma.passivation_plasma(_summary("icp180_passivation"))
+    def test_shorter_passivation_loses_more_silicon(self):
+        a, b = (fab.calibrate(_fluxes(cycles=15, t_pass=t), trench_w=3.0,
+                              depth=5.0, dx=0.1).lateral_um for t in (6.0, 9.0))
+        self.assertGreater(a, b)
 
 
-class TestRecipeLink(unittest.TestCase):
-    def test_calibrate_recipe_runs_the_chain(self):
-        # a throughput-tuned recipe (shorter passivation) imparts a real CD
-        # loss; the recipe's t_pass flows through recipe.fluxes() to the etch
-        from soidlc.recipe_physics import zhang2023
-        recipe = zhang2023(t_pass=5.0, cycles=60, plasma=_CachedICP180Plasma())
-        bias = fab.calibrate_recipe(recipe, trench_w=2.0, depth=8.0, dx=0.15)
-        self.assertGreater(bias.lateral_um, 0.0)
-        self.assertLess(bias.lateral_um, 1.0)
+class TestRecipe(unittest.TestCase):
+    def test_measured_bias_and_its_range(self):
+        art = compile_source(_with("cd_bias = 0.10 um within 0.03 um"))
+        self.assertEqual(art.errors, [])
+        s = art.elab.spread
+        self.assertAlmostEqual(s.low, 0.07, 9)
+        self.assertAlmostEqual(s.high, 0.13, 9)
+        self.assertAlmostEqual(_f0(art.result), 20000, delta=200)
+        at = [float(re.search(r"f = (\S+)", x)[1]) for x in art.report
+              if "at a CD bias" in x]
+        self.assertGreater(at[0], 20100)
+        self.assertLess(at[1], 19900)
+        # the model and the bias are the nominal ones again
+        self.assertAlmostEqual(art.process.ctx.etch_bias, 0.10, 9)
+        # the drawn flexures are wider than the etched ones
+        self.assertGreater(
+            sum(x.polygon.area() for x in art.elab.drawn.shapes),
+            sum(x.polygon.area() for x in art.result.shapes))
 
-    def test_well_passivated_recipe_has_little_bias(self):
-        # Zhang's long passivation etches near-vertically -> ~0 CD bias
-        from soidlc.recipe_physics import zhang2023
-        recipe = zhang2023(t_pass=10.0, cycles=60, plasma=_CachedICP180Plasma())
-        bias = fab.calibrate_recipe(recipe, trench_w=2.0, depth=8.0, dx=0.15)
-        self.assertLess(abs(bias.lateral_um), 0.1)
+    def test_a_requirement_must_hold_over_the_range(self):
+        art = compile_source(_with("cd_bias = 0.10 um within 40%").replace(
+            ">= 17 kHz", ">= 19.7 kHz"))
+        self.assertEqual(len(art.errors), 1, art.errors)
+        self.assertIn(">= 19.7 kHz", art.errors[0])
+        self.assertIn("at a CD bias of +0.140", art.errors[0])
 
-    def test_recipe_without_plasma_raises(self):
-        from soidlc.recipe_physics import zhang2023
-        with self.assertRaises(RuntimeError):
-            fab.calibrate_recipe(zhang2023(), trench_w=2.0, depth=6.0, dx=0.2)
+    def test_bad_recipes(self):
+        full = re.search(r"recipe SOID \{(.*?)\n  \}\n",
+                         _src("fabricated_resonator"), re.S)[1]
+        for body, word in (
+                ("cd_bias = 0.1 V", "must be a length"),
+                ("cd_bias = 0.1 um; cycles = 5", "give it alone"),
+                ("cd_bias = 0.1 um; cd_bias = 0.2 um", "given twice"),
+                ("cycels = 5", "'cycles'"),
+                ("coil = 700 W", "missing reactor, cycles"),
+                ("etch = 5 s", "etch is a step"),
+                (full.replace("icp180", "icp18"), "one of bosch, icp180"),
+                (full.replace("within 2%", "within 9 s"), "makes no sense"),
+                (full.replace("within 2%", "within 1 W"), "must be a time"),
+                (full.replace("cycles      = 50", "cycles = 0"), "positive"),
+                (full.replace("flow = 100 sccm", "flow = 100 mTorr"),
+                 "must be a gas flow")):
+            with self.assertRaises(ElabError, msg=body) as cm:
+                compile_source(_with(body))
+            self.assertIn(word, str(cm.exception))
+        with self.assertRaises(ElabError) as cm:
+            compile_source(_src("fabricated_resonator").replace(
+                "recipe SOID", "recipe PADMETAL"))
+        self.assertIn("only the etch of DEVICE", str(cm.exception))
+        with self.assertRaises(ElabError) as cm:
+            compile_source(_src().replace("undercut       = 1.5 um",
+                                          "undercut = 1.5 um within 5%"))
+        self.assertIn("takes no `within`", str(cm.exception))
+
+    def test_without_ferma_an_unsolved_plasma_is_an_error(self):
+        none = plasma.FermaPlasma(ferma="/none", ferma_icp="/none",
+                                  etch_reactor=plasma.ICP180_ETCH,
+                                  passivation_reactor=plasma.ICP180_PASSIVATION)
+        e = Elaborator(parse(_src("fabricated_resonator").replace("700 W",
+                                                                  "650 W")))
+        with self.assertRaises(ElabError) as cm:
+            fab.apply(e, none)
+        self.assertIn("ferma", str(cm.exception))
+        self.assertIn("cd_bias", str(cm.exception))
 
 
-class TestCompare(unittest.TestCase):
-    def test_compare_shift_is_negative(self):
-        out = fab.compare(_src(), None, bias=0.1)
-        self.assertLess(out["f0_fab"], out["f0_drawn"])
-        self.assertLess(out["shift_pct"], 0.0)
+class TestSpread(unittest.TestCase):
+    """How the range is put together, with a stand-in for the etch: 0.1 um at
+    8 s of passivation, 0.02 less per second more, 0.01 more on the coarse
+    grid, and 0.3 um of depth per cycle."""
+
+    def spread(self, src):
+        def run(values, ferma, depth, cells):
+            t = values["passivation.time"].value
+            b = 0.1 - 0.02 * (t - 8.0) + (0.01 if cells == fab._COARSE else 0.0)
+            d = min(depth, 0.31 * values["cycles"].value)
+            return fab.CDBias(b, 0.0, 3.0, 3.0 + 2 * b, d, d >= depth)
+        e = Elaborator(parse(src))
+        with mock.patch.object(fab, "_run_recipe", run):
+            fab.apply(e)
+        return e
+
+    def test_grid_and_tolerances_add_up(self):
+        e = self.spread(_src("fabricated_resonator").replace(
+            "within 2%", "within 0.5 s"))
+        self.assertAlmostEqual(e.spread.nominal, 0.10, 9)
+        self.assertAlmostEqual(e.spread.low, 0.10 - 0.01 - 0.01, 9)
+        self.assertAlmostEqual(e.spread.high, 0.10 + 0.01 + 0.01, 9)
+        self.assertAlmostEqual(e.process.ctx.etch_bias, 0.10, 9)
+        self.assertEqual(e.errors, [])
+
+    def test_not_reaching_the_oxide_is_an_error(self):
+        src = _src("fabricated_resonator")
+        e = self.spread(src.replace("cycles      = 50", "cycles = 40"))
+        self.assertEqual(len(e.errors), 1)
+        self.assertIn("stops at 12.4 of 15.0 um", e.errors[0])
+        # reached as set, not at the low end of the tolerance
+        e = self.spread(src.replace("cycles      = 50",
+                                    "cycles = 50 within 10%"))
+        self.assertEqual(len(e.errors), 1)
+        self.assertIn("cycles at the low end", e.errors[0])
+
+    def test_a_narrower_gap_in_the_layout_is_a_warning(self):
+        e = self.spread(_src("fabricated_resonator").replace(
+            "g = 3 um", "g = 2 um"))
+        e.elaborate_device()
+        self.assertTrue(any("3 um trench" in w for w in e.warnings), e.warnings)
+        e = self.spread(_src("fabricated_resonator"))
+        e.elaborate_device()
+        self.assertEqual(e.warnings, [])
+
+
+class TestReference(unittest.TestCase):
+    def test_example_lands_on_target_after_the_etch(self):
+        art = compile_source(_src("fabricated_resonator"))
+        self.assertEqual(art.errors, [])
+        s = art.elab.spread
+        self.assertTrue(math.isclose(s.nominal, -0.039, abs_tol=0.02), s)
+        self.assertLess(s.high - s.low, 0.25)
+        self.assertAlmostEqual(_f0(art.result), 20000, delta=200)
 
 
 if __name__ == "__main__":

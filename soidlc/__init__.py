@@ -41,9 +41,12 @@ def compile_source(src: str, device: Optional[str] = None,
     ast = parse(src)
     elab = Elaborator(ast, base_dir=base_dir)
 
+    # the etch the process' recipe gives, before anything is designed to it
+    from . import closure, fab
+    fab.apply(elab)
+
     # design closure: solve free parameters against the spec, then do the
     # final (loud) elaboration with the solved values
-    from . import closure
     overrides = closure.run(elab, device, fem_calibrate=fem_closure,
                             fem_h=fem_h if fem else 20.0)
     result = elab.elaborate_device(device, overrides=overrides)
@@ -53,6 +56,7 @@ def compile_source(src: str, device: Optional[str] = None,
                     elab.errors, model=result.model)
     art.elab = elab
     closure.enforce_requires(elab, art, device)
+    closure.enforce_spread(elab, art, device, overrides)
 
     if out_prefix:
         os.makedirs(os.path.dirname(out_prefix) or ".", exist_ok=True)
@@ -65,7 +69,7 @@ def compile_source(src: str, device: Optional[str] = None,
         svg.write_svg(result, elab.process, svgf)
         render.render_mesh(mesh, build3d.layer_colors(elab.process), png)
         gdsf = out_prefix + ".gds"
-        drawn = gds.write_gds(result, elab.process, gdsf,
+        drawn = gds.write_gds(elab.drawn, elab.process, gdsf,
                               elab.resolve_device_name(device))
         art.files = {"stl": stl, "obj": obj, "svg": svgf, "png": png,
                      "mtl": out_prefix + ".mtl", "gds": gdsf}

@@ -97,10 +97,10 @@ def prim_plate(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
 
 def _hole_grid(W: float, H: float, ctx: PrimitiveCtx) -> List[G.Ring]:
     holes: List[G.Ring] = []
-    s = ctx.hole_size
+    s = ctx.gap(ctx.hole_size)
     p = ctx.hole_pitch
     # keep a solid margin around the rim
-    margin = max(p, s * 2)
+    margin = max(p, ctx.hole_size * 2)
     x = -W / 2 + margin
     while x <= W / 2 - margin:
         y = -H / 2 + margin
@@ -194,7 +194,7 @@ def prim_meander(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
         if i < n - 1:
             pts.append(((i + 1) * pitch, y))
 
-    shapes = [G.Shape(ctx.device_layer, G.wire(pts, w), "meander",
+    shapes = [G.Shape(ctx.device_layer, G.wire(pts, ctx.solid(w)), "meander",
                       mech="released")]
     # anchor caps the far end of the last span, away from the mass
     shapes.append(G.Shape(
@@ -242,11 +242,15 @@ def prim_parallel_plate(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
                 G.rect(total, bar, 0.0, y_s + H / 2.0 + bar / 2.0),
                 "plate_stator_bar", mech="anchored"),
     ]
+    b = (ctx.gap(g) - g) / 2.0          # each face recedes by the etch bias
+    w_fab, h_fab = ctx.solid(W), max(H - b, 0.05)
     for i in range(n):
         x = -total / 2.0 + pitch_x / 2.0 + i * pitch_x
-        shapes.append(G.Shape(ctx.device_layer, G.rect(W, H, x, y_r),
+        shapes.append(G.Shape(ctx.device_layer,
+                              G.rect(w_fab, h_fab, x, y_r - b / 2.0),
                               "rotor_plate", mech="released"))
-        shapes.append(G.Shape(ctx.device_layer, G.rect(W, H, x, y_s),
+        shapes.append(G.Shape(ctx.device_layer,
+                              G.rect(w_fab, h_fab, x, y_s + b / 2.0),
                               "stator_plate", mech="anchored"))
     return shapes
 
@@ -279,10 +283,12 @@ def prim_chevron(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
     for _ in range(n):
         # each beam runs from its anchor up to the shuttle centreline
         shapes.append(G.Shape(
-            ctx.device_layer, G.wire([(-dx, y), (0.0, y + dy)], w),
+            ctx.device_layer, G.wire([(-dx, y), (0.0, y + dy)],
+                                     ctx.solid(w)),
             "chevron_beam", mech="released"))
         shapes.append(G.Shape(
-            ctx.device_layer, G.wire([(dx, y), (0.0, y + dy)], w),
+            ctx.device_layer, G.wire([(dx, y), (0.0, y + dy)],
+                                     ctx.solid(w)),
             "chevron_beam", mech="released"))
         y += pitch
 
@@ -322,9 +328,9 @@ def prim_hot_arm(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
     y_cold = -(w_cold + g) / 2.0
     span = abs(y_hot - y_cold) + w_cold
     return [
-        G.Shape(ctx.device_layer, G.rect(L, w_hot, 0.0, y_hot),
+        G.Shape(ctx.device_layer, G.rect(L, ctx.solid(w_hot), 0.0, y_hot),
                 "hot_arm", mech="released"),
-        G.Shape(ctx.device_layer, G.rect(L, w_cold, 0.0, y_cold),
+        G.Shape(ctx.device_layer, G.rect(L, ctx.solid(w_cold), 0.0, y_cold),
                 "cold_arm", mech="released"),
         # tip yoke joining the two arms
         G.Shape(ctx.device_layer,
@@ -412,7 +418,7 @@ def prim_ring(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
     R = _um(_arg(args, kwargs, 0, "R", Quantity(200e-6, (1, 0, 0, 0))))
     w = _um(_arg(args, kwargs, 1, "w", Quantity(20e-6, (1, 0, 0, 0))))
     n_seg = int(round(_num(_arg(args, kwargs, 2, "n_seg", 64))))
-    return [G.Shape(ctx.device_layer, G.annulus(R, w, n_seg), "ring",
+    return [G.Shape(ctx.device_layer, G.annulus(R, ctx.solid(w), n_seg), "ring",
                     mech="released")]
 
 

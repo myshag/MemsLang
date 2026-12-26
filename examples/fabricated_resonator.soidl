@@ -1,0 +1,66 @@
+// The comb resonator designed for the part that leaves the etcher, not for
+// the drawing.  The recipe of the process gives the etch's CD bias and how
+// far it can wander; the flexures are solved so that the ETCHED device is on
+// target, and every requirement has to hold at both ends of the range.
+// Compile:  python -m soidlc.cli examples/fabricated_resonator.soidl
+
+import "flexures.soidl";
+
+process soi15 {
+  stack {
+    layer METAL  { thickness = 0.52 um; material = Au }
+    layer DEVICE { thickness = 15 um;   material = Si;
+                   E = 169 GPa; rho = 2330 kg/m^3 }
+    layer BOX    { thickness = 2 um;    material = SiO2; eps_r = 3.9 }
+    layer HANDLE { thickness = 400 um;  material = Si }
+  }
+
+  masks {
+    mask SOID     -> etch(DEVICE, through)
+    mask PADMETAL -> deposit(METAL)
+  }
+
+  // Zhang et al. 2023 (Micromachines 14, 846) on an ICP180, with 8 s of
+  // passivation in place of their 10 s and the film's growth fitted to their
+  // depth.  Its plasma is among the solved ones, so Ferma is not needed.
+  recipe SOID {
+    reactor     = icp180;
+    coil        = 700 W;
+    cycles      = 50;
+    film_growth = 0.70;
+    trench      = 3 um;             // the comb's gaps
+    etch        { time = 8 s;  flow = 100 sccm;  pressure = 40 mTorr;
+                  bias = 25 W }
+    passivation { time = 8 s within 2%;  flow = 100 sccm;  pressure = 30 mTorr }
+  }
+}
+
+component combdrive(N = 24, g = 3 um, ov = 20 um, wf = 4 um, Lf = 40 um) {
+  mech port rotor;
+  elec port stator, rotor_el;
+  geometry {
+    comb(N, Lf, wf, g, ov, dir = x) at (0, 0);
+  }
+}
+
+device fabricated_resonator {
+  param f0_target = 20 kHz;
+
+  inst M  = plate(300 um, 300 um) at (0, 0);
+  inst S  = array(guided_beam(L = 220 um, w = 5 um, n_beams = 2), count = 4,
+                  place = corners(M));
+  inst D1 = combdrive(N = 20) attach (rotor -> M.left);
+  inst D2 = combdrive(N = 20) attach (rotor -> M.right);
+
+  solve S.L such that f_res(M, S) == f0_target within 1%;
+  require f_res(M, S) >= 17 kHz;
+  require f_res(M, S) <= 23 kHz;
+
+  net DRIVE = D1.stator;
+  net SENSE = D2.stator;
+  net GND   = M | S.fixed;
+
+  isolate DRIVE from GND by trench;
+  constraint released(M, S);
+  constraint anchored(D1.stator, D2.stator, S.fixed);
+}

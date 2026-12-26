@@ -90,7 +90,14 @@ class MaskDef(Node):
 @dataclass
 class RuleDef(Node):
     name: str
-    value: object       # Expr or nested dict of rules
+    value: object       # Expr or nested list of rules
+    within: Optional["Expr"] = None     # a recipe value's tolerance
+
+
+@dataclass
+class Recipe(Node):         # recipe SOID { ... }: how a mask's etch is run
+    name: str
+    values: List[RuleDef]
 
 
 @dataclass
@@ -99,6 +106,7 @@ class Process(Node):
     layers: List[LayerDef]
     masks: List[MaskDef]
     rules: List[RuleDef]
+    recipes: List[Recipe] = field(default_factory=list)
 
 
 @dataclass

@@ -55,6 +55,8 @@ _DIM_NAMES = {
     (2, 1, -3, -2): "resistance",
     (0, 1, -2, -1): "magnetic field",
     (-3, 1, 0, 0): "density",
+    (2, 1, -3, 0): "power",
+    (3, 0, -1, 0): "gas flow",
 }
 
 
@@ -228,6 +230,10 @@ _BASE_UNITS: Dict[str, Tuple[float, Dim]] = {
     "kPa": (1e3, (-1, 1, -2, 0)),
     "MPa": (1e6, (-1, 1, -2, 0)),
     "GPa": (1e9, (-1, 1, -2, 0)),
+    "mTorr": (0.133322, (-1, 1, -2, 0)),
+    # power, and a gas feed (standard cm^3 per minute)
+    "W": (1.0, (2, 1, -3, 0)),
+    "sccm": (1e-6 / 60.0, (3, 0, -1, 0)),
     # electrical
     "V": (1.0, (2, 1, -3, -1)),
     "mV": (1e-3, (2, 1, -3, -1)),
