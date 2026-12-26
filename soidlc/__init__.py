@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from . import build3d, exporters, render, svg
+from . import build3d, exporters, gds, render, svg
 from .elaborate import Elaborator, InstanceResult, ProcessInfo
 from .parser import parse
 
@@ -64,8 +64,19 @@ def compile_source(src: str, device: Optional[str] = None,
         exporters.write_obj(mesh, obj, build3d.layer_colors(elab.process))
         svg.write_svg(result, elab.process, svgf)
         render.render_mesh(mesh, build3d.layer_colors(elab.process), png)
+        gdsf = out_prefix + ".gds"
+        drawn = gds.write_gds(result, elab.process, gdsf,
+                              elab.resolve_device_name(device))
         art.files = {"stl": stl, "obj": obj, "svg": svgf, "png": png,
-                     "mtl": out_prefix + ".mtl"}
+                     "mtl": out_prefix + ".mtl", "gds": gdsf}
+        for m in elab.process.masks:
+            if drawn[m.name]:
+                elab.report.append(f"gds    layer {m.gds}/0 = {m.name}: "
+                                   f"{drawn[m.name]} shapes")
+        for layer in sorted({s.layer for s in result.shapes}
+                            - {m.shapes for m in elab.process.masks}):
+            art.warnings.append(f"gds: no mask of {elab.process.name} draws "
+                                f"{layer}, so its shapes are not in the file")
 
     if fem:
         if fem_engine not in ("ferma", "skfem"):
