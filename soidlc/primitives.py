@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from . import geometry as G
-from .units import Quantity
+from .units import DIMLESS, LENGTH, Quantity
 
 
 @dataclass
@@ -469,6 +469,46 @@ PRIMITIVES = {
     "route": prim_route,
     "route_path": prim_route_path,
 }
+
+
+# What each primitive accepts, in positional order: (name, kind, required).
+# The checker rejects anything else, because `_arg` cannot: a misspelt keyword
+# is simply never looked up and the default is drawn in its place.
+_COMB = (("N", "number", False), ("Lf", "length", False),
+         ("wf", "length", False), ("g", "length", False),
+         ("ov", "length", False), ("dir", "dir", False))
+SIGNATURES = {
+    "beam": (("L", "length", True), ("w", "length", True),
+             ("dir", "dir", False)),
+    "anchor": (("w", "length", True), ("h", "length", True)),
+    "plate": (("W", "length", True), ("H", "length", True),
+              ("holes", "holes", False)),
+    "comb": _COMB,
+    "combdrive": _COMB,
+    "meander": (("L", "length", False), ("w", "length", False),
+                ("n_turns", "number", False), ("pitch", "length", False)),
+    "parallel_plate": (("W", "length", False), ("H", "length", False),
+                       ("g", "length", False), ("n", "number", False)),
+    "chevron": (("n", "number", False), ("L", "length", False),
+                ("w", "length", False), ("angle", "number", False)),
+    "hot_arm": (("L", "length", False), ("w_hot", "length", False),
+                ("w_cold", "length", False), ("g", "length", False)),
+    "ring": (("R", "length", False), ("w", "length", False),
+             ("n_seg", "number", False)),
+    "disk": (("R", "length", False), ("n_seg", "number", False),
+             ("holes", "holes", False)),
+    "gap_stop": (("d", "length", True),),
+    "trench": (("W", "length", False), ("H", "length", False)),
+    "via_metal": (("w", "length", False), ("h", "length", False)),
+    "pad": (("w", "length", False), ("h", "length", False)),
+    "route": (("L", "length", False), ("w", "length", False),
+              ("dir", "dir", False)),
+    "route_path": (("points", "points", True), ("w", "length", False)),
+}
+KIND_DIMS = {"length": LENGTH, "number": DIMLESS}
+KIND_WORDS = {"dir": ("x", "y"), "holes": ("auto", "none")}
+PORTS = {"comb": ("rotor", "stator"), "combdrive": ("rotor", "stator"),
+         "parallel_plate": ("rotor", "stator")}
 
 
 def is_primitive(name: str) -> bool:

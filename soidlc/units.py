@@ -53,6 +53,8 @@ _DIM_NAMES = {
     (2, 1, -3, -1): "voltage",
     (-2, -1, 4, 2): "capacitance",
     (2, 1, -3, -2): "resistance",
+    (0, 1, -2, -1): "magnetic field",
+    (-3, 1, 0, 0): "density",
 }
 
 

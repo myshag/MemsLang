@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import List, Optional, Tuple
 
 from . import sast as A
@@ -188,11 +189,14 @@ class Parser:
         if self.at("PUNCT", ")"):
             return params
         while True:
+            line = self.cur.line
             pname = self._name_text()
             default = None
             if self.accept("PUNCT", "="):
                 default = self.parse_expr()
-            params.append(A.Param(pname, default))
+            param = A.Param(pname, default)
+            param.line = line
+            params.append(param)
             if not self.accept("PUNCT", ","):
                 break
         return params
@@ -543,6 +547,22 @@ class Parser:
             elif self.at("PUNCT", "}"):
                 depth -= 1
             self.pos += 1
+
+
+def _located(fn):
+    """Stamp the node a parse method returns with the line it started on."""
+    @functools.wraps(fn)
+    def wrapped(self, *args, **kw):
+        line = self.cur.line
+        node = fn(self, *args, **kw)
+        if isinstance(node, A.Node) and not node.line:
+            node.line = line
+        return node
+    return wrapped
+
+
+for _name in [n for n in vars(Parser) if n.startswith("parse_")]:
+    setattr(Parser, _name, _located(getattr(Parser, _name)))
 
 
 def parse(src: str) -> A.File:

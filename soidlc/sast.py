@@ -6,62 +6,68 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 
+class Node:
+    """Base of every AST node; the parser stamps where it was written."""
+    line = 0            # 1-based source line, 0 = unknown
+    src = ""            # imported file's name, "" = the file being compiled
+
+
 # ---- expressions ----------------------------------------------------------
 @dataclass
-class Import:            # import "flexures.soidl";
+class Import(Node):            # import "flexures.soidl";
     path: str
 
 
 @dataclass
-class Num:
+class Num(Node):
     value: float
     unit: Optional[str] = None
 
 
 @dataclass
-class Str:
+class Str(Node):
     value: str
 
 
 @dataclass
-class Name:
+class Name(Node):
     id: str
 
 
 @dataclass
-class Member:        # a.b.c
+class Member(Node):        # a.b.c
     obj: "Expr"
     attr: str
 
 
 @dataclass
-class Call:
+class Call(Node):
     func: "Expr"
     args: List["Expr"]
     kwargs: List[Tuple[str, "Expr"]] = field(default_factory=list)
 
 
 @dataclass
-class Unary:
+class Unary(Node):
     op: str
     operand: "Expr"
 
 
 @dataclass
-class Binary:
+class Binary(Node):
     op: str
     left: "Expr"
     right: "Expr"
 
 
 @dataclass
-class Range:
+class Range(Node):
     lo: "Expr"
     hi: "Expr"
 
 
 @dataclass
-class Hole:          # the '?' placeholder used by solve
+class Hole(Node):          # the '?' placeholder used by solve
     pass
 
 
@@ -70,25 +76,25 @@ Expr = object
 
 # ---- statements / items ---------------------------------------------------
 @dataclass
-class LayerDef:
+class LayerDef(Node):
     name: str
     props: List[Tuple[str, "Expr"]]
 
 
 @dataclass
-class MaskDef:
+class MaskDef(Node):
     name: str
     action: "Expr"
 
 
 @dataclass
-class RuleDef:
+class RuleDef(Node):
     name: str
     value: object       # Expr or nested dict of rules
 
 
 @dataclass
-class Process:
+class Process(Node):
     name: str
     layers: List[LayerDef]
     masks: List[MaskDef]
@@ -96,26 +102,26 @@ class Process:
 
 
 @dataclass
-class Port:
+class Port(Node):
     domain: str         # mech | elec
     names: List[str]
 
 
 @dataclass
-class Param:
+class Param(Node):
     name: str
     default: Optional["Expr"]
 
 
 @dataclass
-class Derive:
+class Derive(Node):
     target: str
     op: str             # '=' or '>=' (contract)
     expr: "Expr"
 
 
 @dataclass
-class Placement:
+class Placement(Node):
     kind: str           # 'at_xy' | 'at_port'
     x: Optional["Expr"] = None
     y: Optional["Expr"] = None
@@ -123,25 +129,25 @@ class Placement:
 
 
 @dataclass
-class GeomCall:         # a primitive or component call inside geometry{}
+class GeomCall(Node):         # a primitive or component call inside geometry{}
     call: Call
     placement: Optional[Placement] = None
 
 
 @dataclass
-class Repeat:
+class Repeat(Node):
     var: str
     rng: Range
     body: List[object]  # list of GeomCall | Repeat
 
 
 @dataclass
-class Geometry:
+class Geometry(Node):
     body: List[object]
 
 
 @dataclass
-class Inst:
+class Inst(Node):
     name: str
     call: Call
     placement: Optional[Placement] = None
@@ -149,56 +155,75 @@ class Inst:
 
 
 @dataclass
-class Net:
+class Net(Node):
     name: str
     expr: "Expr"
 
 
 @dataclass
-class Isolate:
+class Isolate(Node):
     a: "Expr"
     b: "Expr"
     by: str
 
 
 @dataclass
-class Constraint:
+class Constraint(Node):
     call: Call
 
 
 @dataclass
-class Check:
+class Check(Node):
     expr: "Expr"
     mode: Optional[str] = None   # within | warn | report
     tail: object = None
 
 
 @dataclass
-class Require:
+class Require(Node):
     """A hard design requirement, enforced by the closure stage."""
     expr: "Expr"
 
 
 @dataclass
-class Solve:
+class Solve(Node):
     target: str
     expr: "Expr"
     within: Optional["Expr"] = None
 
 
 @dataclass
-class Component:
+class Component(Node):
     name: str
     params: List[Param]
     items: List[object]
 
 
 @dataclass
-class Device:
+class Device(Node):
     name: str
     items: List[object]
 
 
 @dataclass
-class File:
+class File(Node):
     decls: List[object]
+
+
+def expr_str(e) -> str:
+    """An expression as source text, for reports and error messages."""
+    if isinstance(e, Binary):
+        return f"{expr_str(e.left)} {e.op} {expr_str(e.right)}"
+    if isinstance(e, Unary):
+        return f"{e.op}{expr_str(e.operand)}"
+    if isinstance(e, Call):
+        args = [expr_str(a) for a in e.args]
+        args += [f"{k} = {expr_str(v)}" for k, v in e.kwargs]
+        return f"{expr_str(e.func)}({', '.join(args)})"
+    if isinstance(e, Member):
+        return f"{expr_str(e.obj)}.{e.attr}"
+    if isinstance(e, Name):
+        return e.id
+    if isinstance(e, Num):
+        return f"{e.value:g}{' ' + e.unit if e.unit else ''}"
+    return "?"
