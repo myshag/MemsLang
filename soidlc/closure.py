@@ -211,12 +211,36 @@ def run(elab, device: Optional[str] = None,
         finally:
             _truncate()
 
+    def walls() -> Dict[int, float]:
+        """The CD bias of every component's walls, by the gaps they face."""
+        out = {}
+        for part, gaps in elab._part_gaps.items():
+            ctx.facing = gaps
+            out[part] = ctx.bias()
+        return out
+
+    ctx = elab.process.ctx
+    if ctx.etched:
+        elab.measure_gaps(name)
     overrides, best_mults, val, n_evals = solve_once()
     if overrides is None:
         elab.errors.append(
             f"closure: the spec cannot be evaluated, so nothing was solved: "
             f"{failure[0]}")
         return {}
+    # the new dimensions may have moved the walls that the bias depends on
+    for _ in range(3 if ctx.etched else 0):
+        before = walls()
+        elab.measure_gaps(name, overrides)
+        after = walls()
+        if before.keys() == after.keys() and all(
+                abs(before[k] - after[k]) < 1e-3 for k in after):
+            break
+        again, mults, val2, ev2 = solve_once(start=best_mults)
+        n_evals += ev2
+        if again is None:
+            break
+        overrides, best_mults, val = again, mults, val2
 
     cal_lines: List[str] = []
     if fem_calibrate:
@@ -290,6 +314,7 @@ def enforce_spread(elab, art, device: Optional[str] = None,
     """The same drawn device at both ends of the CD bias its recipe allows:
     its frequency there, and every `require`, which must hold there too."""
     from .elaborate import ElabError
+    from .fab import table_text
     spread = elab.spread
     if spread is None or spread.low == spread.high:
         return
@@ -302,8 +327,8 @@ def enforce_spread(elab, art, device: Optional[str] = None,
     lines, errors = [], []
     try:
         for bias in (spread.low, spread.high):
-            ctx.etch_bias = bias
-            at = f"at a CD bias of {bias:+.3f} um/side"
+            ctx.bias_table = bias
+            at = f"at a CD bias of {table_text(bias)}"
             try:
                 res = elab.elaborate_device(name, overrides=overrides,
                                             quiet=True)
@@ -321,7 +346,7 @@ def enforce_spread(elab, art, device: Optional[str] = None,
                        {n.split(" (actual")[0] for n in nominal}]
     finally:
         vars(elab).update(kept)
-        ctx.etch_bias = spread.nominal
+        ctx.bias_table = spread.nominal
         for v, n in marks:
             del v[n:]
     art.report.extend(lines)

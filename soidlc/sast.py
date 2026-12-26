@@ -92,6 +92,7 @@ class RuleDef(Node):
     name: str
     value: object       # Expr or nested list of rules
     within: Optional["Expr"] = None     # a recipe value's tolerance
+    arg: Optional["Expr"] = None        # cd_bias(3 um) = ...: the gap
 
 
 @dataclass

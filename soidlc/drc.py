@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import geometry as G
 from .connectivity import EPS, _point_in_poly
@@ -31,6 +31,11 @@ class Narrow:
     width: float                     # um
     at: Tuple[float, float]          # um, midpoint
     owners: Tuple[str, str]
+
+    def __str__(self) -> str:
+        who = " and ".join(sorted(set(self.owners)))
+        return (f"{self.width:.3g} um in {who} at "
+                f"({self.at[0]:.1f}, {self.at[1]:.1f}) um")
 
 
 def _cells(x0, y0, x1, y1):
@@ -65,6 +70,32 @@ class _Layout:
         cell = (int(x // _CELL), int(y // _CELL))
         return any(_point_in_poly(self.polys[k], x, y)
                    for k in self.poly_grid[cell])
+
+
+    def distance(self, px: float, py: float, nx: float, ny: float) -> float:
+        """From a free edge along its normal to the next silicon, um."""
+        best = math.inf
+        seen = set()
+        for i in range(int(FAR / _CELL) + 1):
+            a, b = i * _CELL, (i + 1) * _CELL
+            xs, ys = (px + nx * a, px + nx * b), (py + ny * a, py + ny * b)
+            for c in _cells(min(xs), min(ys), max(xs), max(ys)):
+                for m in self.edge_grid.get(c, ()):
+                    if m in seen:
+                        continue
+                    seen.add(m)
+                    ox, oy, ux, uy, M, _ = self.edges[m]
+                    det = nx * uy - ny * ux
+                    if abs(det) < 1e-9:
+                        continue             # parallel to the ray
+                    rx, ry = ox - px, oy - py
+                    d = (rx * uy - ry * ux) / det
+                    s = (rx * ny - ry * nx) / det
+                    if EPS < d < best and -1e-9 <= s <= M + 1e-9:
+                        best = d
+            if best <= b:
+                break
+        return best if best <= FAR else math.inf
 
 
 def narrow(layout: _Layout, limit: float, gaps: bool) -> List[Narrow]:
@@ -114,16 +145,44 @@ def narrow(layout: _Layout, limit: float, gaps: bool) -> List[Narrow]:
 
 
 def _worst(found: List[Narrow]) -> str:
-    v = found[0]
-    who = " and ".join(sorted(set(v.owners)))
     more = f" ({len(found)} such places)" if len(found) > 1 else ""
-    return f"{v.width:.3g} um in {who} at ({v.at[0]:.1f}, {v.at[1]:.1f}) um{more}"
+    return f"{found[0]}{more}"
 
 
-def narrow_gaps(shapes: List[G.Shape], limit: float) -> str:
-    """The narrowest gap under ``limit`` um and where it is; "" if none."""
-    found = narrow(_Layout(shapes), limit, gaps=True)
-    return _worst(found) if found else ""
+def narrowest_gap(shapes: List[G.Shape], limit: float) -> Optional[Narrow]:
+    """The narrowest gap under ``limit`` um (None: there is none)."""
+    layout, reach = _Layout(shapes), min(4.0, limit)
+    while True:
+        found = narrow(layout, reach, gaps=True)
+        if found or reach >= limit:
+            return found[0] if found else None
+        reach = min(2.0 * reach, limit)
+
+
+FAR = 100.0             # um: silicon further away does not count
+
+
+def facing_gaps(shapes: List[G.Shape], labels: Sequence[str]
+                ) -> Dict[int, List[Tuple[float, float]]]:
+    """How far the next silicon is from the free edges of the shapes with one
+    of ``labels`` in their name: {site: [(gap, length of edge), ...]} in um,
+    ``inf`` where there is none within ``FAR``."""
+    layout = _Layout(shapes)
+    out: Dict[int, List[Tuple[float, float]]] = {}
+    for ax, ay, tx, ty, L, k in layout.edges:
+        s = shapes[k]
+        if s.mech != "released" or not any(w in s.label for w in labels):
+            continue
+        nx, ny = ty, -tx                     # out of the silicon
+        n = max(1, min(20, int(L / 5.0)))
+        for i in range(n):
+            t = (i + 0.5) * L / n
+            px, py = ax + tx * t, ay + ty * t
+            if layout.solid(px + nx * EPS, py + ny * EPS):
+                continue                     # buried in other silicon
+            out.setdefault(s.site, []).append(
+                (layout.distance(px, py, nx, ny), L / n))
+    return out
 
 
 def check(shapes: List[G.Shape], thickness: float, rules: dict

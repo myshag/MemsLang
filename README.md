@@ -740,74 +740,88 @@ kernel here does not do.
 
 A DRIE etch moves every silicon/air sidewall by a lateral CD bias `δ`, so a
 drawn flexure comes out `2·δ` narrower, and as its stiffness goes as width³, a
-sub-tenth-micron loss is a several-percent frequency error. A process says how
-its DEVICE layer is etched in a `recipe`, named after the mask. Either as
-measured on the wafer:
-
-```soidl
-process soi15 {
-  ...
-  recipe SOID { cd_bias = 0.10 um within 0.03 um }    // per side, + = lost silicon
-}
-```
-
-or as run on the tool, and the compiler computes the bias
+sub-tenth-micron loss is a several-percent frequency error. The bias depends on
+the gap a wall was etched through. A process says in a `recipe`, named after the
+mask, what the etch of its DEVICE layer does
 (`examples/fabricated_resonator.soidl`):
 
 ```soidl
-  recipe SOID {
-    reactor     = icp180;          // or bosch: the reactor models in soidlc/reactors
-    coil        = 700 W;
-    cycles      = 50;
-    film_growth = 0.70;            // the tool's film against the model's (default 1)
-    trench      = 3 um;            // the gap the bias is computed for
-    mask_thickness = 2 um;         // the default
-    etch        { time = 8 s;  flow = 100 sccm;  pressure = 40 mTorr;  bias = 25 W }
-    passivation { time = 8 s within 2%;  flow = 100 sccm;  pressure = 30 mTorr }
-  }
+recipe SOID {
+  // measured: silicon lost per side, for one or more gaps
+  cd_bias(3 um)  = 0.05 um within 0.02 um;
+  cd_bias(10 um) = 0.10 um within 0.02 um;
+  cd_bias(50 um) = 0.15 um within 0.03 um;
+
+  // the tool's settings
+  reactor     = icp180;            // or bosch: the reactor models in soidlc/reactors
+  coil        = 700 W;
+  cycles      = 50;
+  film_growth = 0.70;              // the tool's film against the model's (default 1)
+  mask_thickness = 2 um;           // the default
+  etch        { time = 8 s;  flow = 100 sccm;  pressure = 40 mTorr;  bias = 25 W }
+  passivation { time = 8 s within 2%;  flow = 100 sccm;  pressure = 30 mTorr }
+}
 ```
 
-A step's `bias` is the platen's power (`W`) or the measured voltage (`V`).
-`within` gives any value a tolerance, as a share or an amount.
+Either part can stand alone; `cd_bias = 0.10 um` is one bias for all gaps. A
+step's `bias` is the platen's power (`W`) or the measured voltage (`V`). `within`
+gives a value a tolerance, as a share or an amount.
 
-**What the compiler does with it** (`fab.py`):
+**What the compiler does with it** (`fab.py`, `drc.facing_gaps`):
 
+- It measures on the *drawn* layout how far the next silicon is from both sides of
+  every beam, spring and ring, and gives the walls the bias of their gaps: linear
+  between the measured gaps, constant beyond them, the widest one's for an open
+  side. Comb fingers, gap-closing plates and release holes take their own gap's.
 - The geometry, the models and the FEM are those of the etched device, so
-  `solve` finds the *drawn* dimensions that put the *etched* part on target. The
-  GDSII and the `drie` rules stay with the drawing.
-- The range of the bias is the worst case: every value with a tolerance is moved
-  to both ends alone and the shifts add up. The drawn device is then evaluated at
-  both ends of the range, and a `require` that fails there is an error.
-- An etch that does not reach the oxide is an error; a gap in the layout narrower
-  than `trench` is a warning.
+  `solve` finds the drawn dimensions that put the *etched* part on target (and
+  solves again if they moved the gaps). The GDSII and the `drie` rules stay with
+  the drawing.
+- The settings are run through the plasma and the etch model for the layout's
+  narrowest gap. An etch that does not reach the oxide there is an error. Every
+  setting with a tolerance is moved to both ends alone, and the shifts of the bias
+  add to its range (the worst case, the same shift for all gaps).
+- The drawn device is evaluated at both ends of the range; a `require` that fails
+  there is an error.
 
 ```
-fab    recipe SOID on icp180: a 3 um trench is etched 15.0 of 15.0 um deep, taper +0.27 deg
-fab    computed CD bias -0.039 um/side; the grid makes it uncertain by 0.055 um
-fab    passivation.time within 2%: CD bias -0.018 .. +0.022 um
-closure: solved S.L = 349.538 um  [f_res(M, S) == f0_target; residual -0.00%, ok]
-fab    at a CD bias of -0.111 um/side: f = 20791.2 [freq]
-fab    at a CD bias of +0.039 um/side: f = 19169.5 [freq]
+fab    recipe SOID: measured CD bias per side +0.050 um at 3 um, +0.100 um at 10 um, +0.150 um at 50 um, +- 0.02, 0.02, 0.03 um
+fab    recipe SOID on icp180: the narrowest gap, 3 um, is etched 14.9 of 15.0 um deep
+fab    passivation.time within 2% shifts the CD bias by -0.018 .. +0.022 um at 3 um
+closure: solved S.L = 325.822 um  [f_res(M, S) == f0_target; residual -0.00%, ok]
+fab    at a CD bias of +0.012 um at 3 um, +0.062 um at 10 um, +0.102 um at 50 um: f = 20573.6 [freq]
+fab    at a CD bias of +0.092 um at 3 um, +0.142 um at 10 um, +0.202 um at 50 um: f = 19379.8 [freq]
 ```
 
-**How far to trust a computed bias.** It is the trench's mean width over its
-depth on 60 cells across, and the difference from 40 cells goes into the range.
-Coarser grids are useless here (a 3 µm trench 15 µm deep: +0.87 µm on 20 cells,
-+0.14 on 30, +0.02 on 40, -0.04 on 60). The bias itself has not been compared
-with a measurement, only the etch model's depths, scallops and wall angles
-([above](#process-simulation-feature-scale)), and one bias stands for all gaps.
-Where a measured `cd_bias` exists, use it.
+(The example's `cd_bias` numbers are made up.) `python3 examples/fab_demo.py`
+designs the same device with less knowledge and etches it:
+
+```
+designed for a bias for each gap: draw S.L = 325.8 um -> etched 20000 Hz
+designed for the comb's for all:  draw S.L = 338.8 um -> etched 18822 Hz
+designed for a perfect etch:      draw S.L = 344.9 um -> etched 18307 Hz
+```
+
+**Do not design to a computed bias.** Without a `cd_bias` the compiler takes the
+model's, for gaps from the narrowest to the layer's thickness, and warns. The
+model is fitted to depths, not widths: Zhang et al.'s trench, drawn 6 µm wide, is
+5.9 µm at its bottom on their SEM, and the model leaves 0.5 - 0.6 µm of silicon
+too much on *each* side. Its bias also needs a fine grid (a 3 µm trench 15 µm
+deep: +0.87 µm on 20 cells across, +0.14 on 30, +0.02 on 40, -0.04 on 60); the
+compiler uses 40 and 60 and puts the difference into the range, which says
+nothing about the model's own error. The shifts with a tolerance are the model's
+too and have not been compared with a measurement.
 
 The two steps of Zhang et al.'s recipe come solved (`reactors/solved`); any other
 coil power, pressure, flow or bias needs the `ferma` and `ferma_icp` binaries,
 minutes per plasma. Times, cycles and `film_growth` do not. Plasmas and etches
 are kept in `~/.cache/soidlc` (or `SOIDLC_CACHE`).
 
-In expressions `etched(w)` is a drawn width as etched and `etched_gap(g)` a gap;
-use them in a component's own `derive k`. The bias moves the faces of beams,
-fingers, springs, rings, gap-closing plates and release holes. The outlines of
-plates, disks, bars and anchors stay as drawn, so that parts keep touching.
-`python3 examples/fab_demo.py` compares the design with and without the recipe.
+In expressions `etched(w)` is a drawn width as etched, between the walls of the
+component it is in, and `etched_gap(g)` a gap; use them in a component's own
+`derive k`. The outlines of plates, disks, bars and anchors stay as drawn, so that
+parts keep touching. A release hole is taken as a trench of its width, which
+flatters it: a square hole gets less of the plasma.
 
 ## Supported SOIDL subset (v0.1)
 

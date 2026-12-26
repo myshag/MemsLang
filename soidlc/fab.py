@@ -8,8 +8,8 @@ frequency error -- the dominant as-fabricated effect in a comb/flexure MEMS.
 
 This module closes the loop:
 
-    process { recipe }  --spread-->  CD bias and its range
-                        --apply-->   process.ctx.etch_bias
+    process { recipe }  --spread-->  CD bias against the gap, and its range
+                        --apply-->   process.ctx.bias_table
 
 After that the primitives emit the narrowed flexures/fingers (and widened
 gaps), the geometry-fed FEM sees them directly, and the lumped ``derive k``
@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from . import etch, plasma
+from . import drc, etch, plasma
 from .recipe_physics import BoschProcess
 from .units import Quantity
 
@@ -77,14 +78,41 @@ def calibrate(fluxes, trench_w: float = 2.0, depth: float = 25.0,
 
 
 # ---- the `recipe` of a .soidl process --------------------------------------
+Table = Tuple[Tuple[float, float], ...]        # (gap, CD bias per side), um
+
+
 @dataclass
 class Spread:
-    """The CD bias of a process' recipe over its tolerances, um per side."""
-    nominal: float
-    low: float
-    high: float
+    """The CD bias against the gap that a process' recipe gives, and its
+    range: tables for :attr:`soidlc.primitives.PrimitiveCtx.bias_table`."""
+    nominal: Table
+    low: Table
+    high: Table
+    # the narrowest gap that the etch was run for; None: it was not run
+    narrowest: Optional[float] = None
     report: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+
+    def outside(self, shapes) -> List[str]:
+        """Warnings about gaps in the layout narrower than the recipe is
+        known for."""
+        first = self.nominal[0][0]
+        for known, what in ((self.narrowest, "the etch was run for"),
+                            (first if first < math.inf else 0.0,
+                             "the CD bias is known for")):
+            found = known and drc.narrowest_gap(shapes, 0.99 * known)
+            if found:
+                return [f"recipe: the layout has a gap of {found}, narrower "
+                        f"than the {known:.3g} um {what}"]
+        return []
+
+
+def table_text(t: Table) -> str:
+    """``+0.050 um`` or ``+0.050 um at 3 um, +0.100 um at 10 um``."""
+    if len(t) == 1:
+        return "%+.3f um" % t[0][1]
+    return ", ".join("%+.3f um at %.3g um" % (b, g) for g, b in t)
 
 
 _REACTORS = {
@@ -126,10 +154,9 @@ def _cached_calibrate(fluxes, **kw) -> CDBias:
     return out
 
 
-def _run_recipe(values: Dict[str, Quantity], ferma, depth: float, cells: int
-                ) -> CDBias:
-    """The CD bias of one set of a recipe's values, on a grid of ``cells``
-    across the trench."""
+def _run_recipe(values: Dict[str, Quantity], ferma, depth: float, gap: float,
+                dx: float) -> CDBias:
+    """The etch of a trench ``gap`` wide with one set of a recipe's values."""
     def v(name, unit, default=None):
         return values[name].to(unit) if name in values else default
 
@@ -150,71 +177,115 @@ def _run_recipe(values: Dict[str, Quantity], ferma, depth: float, cells: int
         pass_bias_v=pv, cycles=int(round(values["cycles"].value)),
         plasma=ferma)
     growth = values["film_growth"].value if "film_growth" in values else 1.0
-    trench = v("trench", "um")
     return _cached_calibrate(
-        proc.fluxes().growth_scaled(growth), trench_w=trench, depth=depth,
-        dx=trench / cells, mask_thick=v("mask_thickness", "um", 2.0),
-        domain_w=3.0 * trench)
+        proc.fluxes().growth_scaled(growth), trench_w=gap, depth=depth, dx=dx,
+        mask_thick=v("mask_thickness", "um", 2.0), domain_w=gap + 6.0)
 
 
-def spread(recipe, depth: float, ferma=None) -> Spread:
+def spread(recipe, depth: float, gap: float, ferma=None) -> Spread:
     """The CD bias of a process' ``recipe`` (:class:`soidlc.elaborate.Recipe`)
-    etched ``depth`` um deep, and its range.
+    etched ``depth`` um deep through gaps of ``gap`` um and more.
 
-    A measured ``cd_bias`` is taken with its tolerance.  Otherwise the recipe
-    is run through the plasma and the etch model, on two grids: they differ,
-    and the difference goes into the range.  Every value with a tolerance is
-    then moved to both ends alone, and the shifts add up (the worst case)."""
-    if "cd_bias" in recipe.values:
-        b = recipe.values["cd_bias"].um
-        t = recipe.tolerance.get("cd_bias", 0.0) * 1e6
-        return Spread(b, b - t, b + t, [
-            "fab    recipe %s: measured CD bias %+.3f um/side%s"
-            % (recipe.name, b, " +- %.3f um" % t if t else "")])
-    if ferma is None:
-        e, p = _REACTORS[recipe.reactor]
-        ferma = plasma.FermaPlasma(etch_reactor=e, passivation_reactor=p,
-                                   cache_dir=cache_dir())
-    fine = _run_recipe(recipe.values, ferma, depth, _FINE)
-    coarse = _run_recipe(recipe.values, ferma, depth, _COARSE)
-    b = fine.lateral_um
-    grid = abs(coarse.lateral_um - b)
-    out = Spread(b, b - grid, b + grid)
-    out.report += [
-        "fab    recipe %s on %s: a %.3g um trench is etched %.1f of %.1f um "
-        "deep, taper %+.2f deg" % (recipe.name, recipe.reactor,
-                                   fine.trench_drawn_um, fine.depth_um, depth,
-                                   fine.taper_deg),
-        "fab    computed CD bias %+.3f um/side; the grid makes it uncertain "
-        "by %.3f um" % (b, grid)]
-
-    def stopped(run: CDBias, how: str) -> None:
-        if not run.reached_box:
-            out.errors.append(
-                "recipe %s%s: a %.3g um trench stops at %.1f of %.1f um, so "
-                "the device stays attached under its gaps; more cycles or "
-                "less passivation" % (recipe.name, how, run.trench_drawn_um,
-                                      run.depth_um, depth))
-    stopped(fine, "")
-    for name, tol in recipe.tolerance.items():
-        shifts = [0.0]
-        for sign in (-1.0, 1.0):
-            q = recipe.values[name]
-            run = _run_recipe({**recipe.values, name: Quantity(
-                q.value + sign * tol, q.dim)}, ferma, depth, _COARSE)
-            shifts.append(run.lateral_um - coarse.lateral_um)
-            if fine.reached_box:
-                stopped(run, " with %s at the %s of its tolerance"
-                        % (name, "low end" if sign < 0 else "high end"))
-        out.low += min(shifts)
-        out.high += max(shifts)
-        out.report.append("fab    %s within %.2g%%: CD bias %+.3f .. %+.3f um"
-                          % (name, 100 * tol / recipe.values[name].value,
-                             min(shifts), max(shifts)))
+    The bias is the measured ``cd_bias`` where the recipe has one.  The tool's
+    settings, if given, are run through the plasma and the etch model: does
+    the narrowest gap reach the oxide, and how does each tolerance shift the
+    bias?  Every value with one is moved to both ends alone, and the shifts
+    add up (the worst case).  Without a measurement the bias is the model's
+    too, on two grids whose difference goes into the range -- an estimate."""
+    measured = [(g, b, t) for g, b, t in recipe.measured]
+    if not recipe.values:
+        out = Spread(*(tuple((g, b + k * t) for g, b, t in measured)
+                       for k in (0, -1, 1)))
+    else:
+        if ferma is None:
+            e, p = _REACTORS[recipe.reactor]
+            ferma = plasma.FermaPlasma(etch_reactor=e, passivation_reactor=p,
+                                       cache_dir=cache_dir())
+        out = _run_spread(recipe, depth, gap, ferma, measured)
+    if measured:
+        tols = {t for _, _, t in measured}
+        out.report.insert(0, "fab    recipe %s: measured CD bias per side %s%s"
+                          % (recipe.name, table_text(tuple(
+                              (g, b) for g, b, _ in measured)),
+                             "" if tols == {0.0} else ", +- %s um" % ", ".join(
+                                 "%.3g" % t for t in
+                                 (sorted(tols) if len(tols) == 1 else
+                                  [t for _, _, t in measured]))))
     return out
 
 
-def apply(elab, ferma=None) -> None:
+def _run_spread(recipe, depth, gap, ferma, measured) -> Spread:
+    out = Spread((), (), (), gap)
+    coarse_dx, fine_dx = gap / _COARSE, gap / _FINE
+
+    def run(g, values=recipe.values, dx=coarse_dx):
+        return _run_recipe(values, ferma, depth, g, dx)
+
+    def stopped(r: CDBias, how: str) -> bool:
+        if not r.reached_box:
+            out.errors.append(
+                "recipe %s%s: a gap of %.3g um, the layout's narrowest, is "
+                "etched only %.1f of %.1f um deep, so the device stays "
+                "attached under it; more cycles or less passivation"
+                % (recipe.name, how, gap, r.depth_um, depth))
+        return not r.reached_box
+    # the gaps the bias is wanted at; wider than the depth, the walls see
+    # hardly more of the plasma
+    gaps = [gap]
+    if not measured:
+        while gaps[-1] < depth:
+            gaps.append(min(2.0 * gaps[-1], depth))
+    base = {g: run(g) for g in gaps}
+    first = base[gap]
+    out.report.append(
+        "fab    recipe %s on %s: the narrowest gap, %.3g um, is etched %.1f "
+        "of %.1f um deep" % (recipe.name, recipe.reactor, gap, first.depth_um,
+                             depth))
+    short = stopped(first, "")
+    if measured:
+        table = [(g, b, b - t, b + t) for g, b, t in measured]
+    else:
+        table = []
+        for g in gaps:
+            b = run(g, dx=fine_dx).lateral_um
+            grid = abs(b - base[g].lateral_um)
+            table.append((g, b, b - grid, b + grid))
+        out.warnings.append(
+            "recipe %s has no measured cd_bias, so the model's is used. Do "
+            "not design to it: on the one trench it was compared with (Zhang "
+            "et al. 2023, 6 um wide) it leaves 0.5 um too much silicon on "
+            "each side" % recipe.name)
+    lows, highs = dict.fromkeys(gaps, 0.0), dict.fromkeys(gaps, 0.0)
+    for name, tol in recipe.tolerance.items():
+        q = recipe.values[name]
+        shift = {g: [0.0] for g in gaps}
+        for sign, end in ((-1.0, "low"), (1.0, "high")):
+            values = {**recipe.values,
+                      name: Quantity(q.value + sign * tol, q.dim)}
+            for g in gaps:
+                r = run(g, values)
+                shift[g].append(r.lateral_um - base[g].lateral_um)
+                if g == gap and not short:
+                    stopped(r, " with %s at the %s end of its tolerance"
+                            % (name, end))
+        for g in gaps:
+            lows[g] += min(shift[g])
+            highs[g] += max(shift[g])
+        out.report.append(
+            "fab    %s within %.2g%% shifts the CD bias by %+.3f .. %+.3f um "
+            "at %.3g um" % (name, 100 * tol / q.value, min(shift[gap]),
+                            max(shift[gap]), gap))
+    # with measured biases the narrowest gap's shifts stand for all
+    out.nominal = tuple((g, b) for g, b, _, _ in table)
+    out.low = tuple((g, lo + lows.get(g, lows[gap])) for g, _, lo, _ in table)
+    out.high = tuple((g, hi + highs.get(g, highs[gap])) for g, _, _, hi in table)
+    if not measured:
+        out.report.append("fab    computed CD bias per side %s"
+                          % table_text(out.nominal))
+    return out
+
+
+def apply(elab, device: Optional[str] = None, ferma=None) -> None:
     """Make every later elaboration of ``elab`` as fabricated by its process'
     recipe, if it has one.  Call it before the design closure."""
     recipe, dev = elab.process.recipe, elab.process.device()
@@ -222,20 +293,27 @@ def apply(elab, ferma=None) -> None:
         return
     from .elaborate import ElabError
     from .semantics import where
+    drawn = elab.measure_gaps(device)
+    found = drc.narrowest_gap([s for s in drawn.shapes if s.layer == dev.name],
+                              dev.thickness)
     try:
-        elab.spread = spread(recipe, dev.thickness, ferma)
+        elab.spread = spread(recipe, dev.thickness,
+                             found.width if found else dev.thickness, ferma)
     except RuntimeError as e:
         raise ElabError(
-            "%srecipe %s cannot be computed: %s; a measured `cd_bias` needs "
-            "no solver" % (where(recipe.line), recipe.name,
-                           str(e).splitlines()[0])) from e
-    set_bias(elab, elab.spread.nominal)
+            "%srecipe %s cannot be computed: %s; a measured `cd_bias` alone "
+            "needs no solver" % (where(recipe.line), recipe.name,
+                                 str(e).splitlines()[0])) from e
+    elab.process.ctx.bias_table = elab.spread.nominal
     elab.report += elab.spread.report
+    elab.warnings += [where(recipe.line) + w for w in elab.spread.warnings]
     elab.errors += [where(recipe.line) + e for e in elab.spread.errors]
 
 
 def set_bias(elab, bias) -> None:
-    """Apply an etch bias (a :class:`CDBias` or a float in um/side) to an
-    elaborator's process, so every later elaboration is as-fabricated."""
+    """Apply one etch bias for all gaps (a :class:`CDBias` or a float in
+    um/side) to an elaborator's process, so every later elaboration is
+    as-fabricated."""
+    elab.process.ctx.bias_table = ()
     elab.process.ctx.etch_bias = bias.lateral_um if isinstance(bias, CDBias) \
         else float(bias)

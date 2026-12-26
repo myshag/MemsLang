@@ -1,14 +1,15 @@
 """What the etch does to a design, and what the `recipe` of a process changes.
 
 fabricated_resonator.soidl states how its device layer is etched, so the
-compiler designs the part that leaves the etcher.  This demo takes the recipe
-out again to show the difference:
+compiler designs the part that leaves the etcher.  This demo designs the same
+device with less and less knowledge of the etch, and puts every design through
+the etch of the full recipe:
 
-  1. the CD bias the recipe gives, and with a longer passivation;
-  2. the same device designed as if the etch were perfect, then etched;
-  3. designed with the recipe, over the whole range of its CD bias.
+  1. the recipe as it is: a CD bias for each gap;
+  2. one bias for all gaps, the one of the comb's;
+  3. no recipe: the etch taken as perfect.
 
-Run:  python3 examples/fab_demo.py     (about a minute, seconds when cached)
+Run:  python3 examples/fab_demo.py
 """
 import os
 import re
@@ -16,37 +17,35 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from soidlc import closure, compile_source, fab               # noqa: E402
+from soidlc import closure, fab                               # noqa: E402
 from soidlc.elaborate import Elaborator                       # noqa: E402
 from soidlc.parser import parse                               # noqa: E402
 
 with open(os.path.join(HERE, "fabricated_resonator.soidl")) as _f:
     SRC = _f.read()
-_RECIPE = re.compile(r"  recipe SOID \{.*?\n  \}\n", re.S)
+_RECIPE = re.compile(r"recipe SOID \{.*?\n  \}\n", re.S)
 
 
-def bias_of(src):
+def designed(src):
+    """The drawn length of the flexures."""
     e = Elaborator(parse(src))
     fab.apply(e)
-    return e.spread
+    return closure.run(e)
 
 
-print("1. The recipe's CD bias (um per side, + = silicon lost):")
-for t in ("8 s", "9 s"):
-    s = bias_of(SRC.replace("time = 8 s within 2%", "time = %s within 2%%" % t))
-    print("   passivation %s: %+.3f (%+.3f .. %+.3f)"
-          % (t, s.nominal, s.low, s.high))
+def etched(design):
+    """The design's frequency after the recipe's etch, Hz."""
+    e = Elaborator(parse(SRC))
+    fab.apply(e)
+    e.measure_gaps(overrides=design)
+    return e.elaborate_device(overrides=design).model["f0"].value
 
-spread = bias_of(SRC)
-perfect = Elaborator(parse(_RECIPE.sub("", SRC)))
-drawn = closure.run(perfect)
-fab.set_bias(perfect, spread.high)
-print("\n2. Designed for a perfect etch: S.L = %.1f um; etched at %+.3f um it "
-      "is at %.0f Hz" % (drawn["S.L"].um, spread.high,
-                         perfect.elaborate_device(overrides=drawn)
-                         .model["f0"].value))
 
-print("\n3. Designed with the recipe:")
-for line in compile_source(SRC).report:
-    if line.startswith(("fab", "closure: solved")):
-        print("   " + line)
+for what, src in (
+        ("a bias for each gap", SRC),
+        ("the comb's for all", _RECIPE.sub(
+            "recipe SOID { cd_bias = 0.05 um }\n", SRC)),
+        ("a perfect etch", _RECIPE.sub("", SRC))):
+    d = designed(src)
+    print("designed for %-20s draw S.L = %.1f um -> etched %.0f Hz"
+          % (what + ":", d["S.L"].um, etched(d)))

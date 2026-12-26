@@ -8,7 +8,7 @@ system is enforced one level up, in elaboration.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Tuple
 
 Pt = Tuple[float, float]
@@ -208,6 +208,11 @@ class Shape:
     label: str = ""
     mech: str = "released"   # "anchored" | "released" — drives release analysis
     owner: str = ""          # device-level instance this shape belongs to
+    site: int = -1           # the primitive call that made it, counted per device
+
+    def placed(self, polygon: Polygon) -> "Shape":
+        """This shape somewhere else."""
+        return replace(self, polygon=polygon)
 
 
 def bbox_of(shapes: List[Shape]) -> Tuple[float, float, float, float]:

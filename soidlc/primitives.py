@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import geometry as G
 from .units import DIMLESS, LENGTH, Quantity
@@ -23,20 +23,53 @@ class PrimitiveCtx:
     hole_size: float = 5.0       # um
     hole_pitch: float = 25.0     # um
     max_solid_span: float = 30.0  # um
-    etch_bias: float = 0.0       # um: lateral CD loss per side (as-fabricated).
-    # The structural etch moves every silicon/air sidewall in by this much, so
-    # an as-drawn solid comes out 2*etch_bias narrower and every gap/trench/hole
-    # 2*etch_bias wider.  0 = as-drawn; set from a DRIE calibration (soidlc.fab)
-    # to get the as-fabricated geometry.  A negative value models a tapered
-    # (over-passivated) etch that leaves features wider than drawn.
+    # The structural etch moves every silicon/air sidewall in by a CD bias (um
+    # per side; negative: the silicon comes out wider than drawn), which
+    # depends on the gap it was etched through.  `etch_bias` is one bias for
+    # all gaps, `bias_table` replaces it with (gap, bias) pairs in ascending
+    # order (soidlc.fab sets it from the process' recipe).
+    etch_bias: float = 0.0
+    bias_table: Tuple[Tuple[float, float], ...] = ()
+    as_drawn: bool = False       # ignore both: the layout on the mask
+    # the gaps the silicon being made faces, (gap, length of edge) in um, as
+    # the elaborator measured them on the drawn layout; none: open field
+    facing: Sequence[Tuple[float, float]] = ()
 
-    def solid(self, w: float) -> float:
-        """An in-plane *solid* dimension as-fabricated: narrowed by 2*bias."""
-        return max(w - 2.0 * self.etch_bias, 0.05)
+    @property
+    def etched(self) -> bool:
+        """Does this context make anything else than the drawing?"""
+        return not self.as_drawn and bool(self.etch_bias or self.bias_table)
+
+    def bias(self, gap: Optional[float] = None) -> float:
+        """CD bias of a wall etched through `gap`, by default the mean over
+        the walls of the silicon being made."""
+        if self.as_drawn or not self.bias_table:
+            return 0.0 if self.as_drawn else self.etch_bias
+        if gap is not None:
+            return self._at(gap)
+        total = sum(length for _, length in self.facing)
+        if not total:
+            return self._at(math.inf)
+        return sum(self._at(g) * length for g, length in self.facing) / total
+
+    def _at(self, gap: float) -> float:
+        """The table, linear between its gaps and constant beyond them."""
+        t = self.bias_table
+        for (g0, b0), (g1, b1) in zip(t, t[1:]):
+            if g0 < gap < g1:
+                return b0 + (b1 - b0) * (gap - g0) / (g1 - g0)
+        return t[0][1] if gap <= t[0][0] else next(
+            b for g, b in reversed(t) if g <= gap)
+
+    def solid(self, w: float, gap: Optional[float] = None) -> float:
+        """An in-plane *solid* dimension as fabricated, between walls etched
+        through `gap`: narrowed by twice the bias."""
+        return max(w - 2.0 * self.bias(gap), 0.05)
 
     def gap(self, g: float) -> float:
-        """An in-plane *gap / void* dimension as-fabricated: widened by 2*bias."""
-        return max(g + 2.0 * self.etch_bias, 0.0)
+        """An in-plane *gap / void* dimension as fabricated: widened by twice
+        the bias it has."""
+        return max(g + 2.0 * self.bias(g), 0.0)
 
 
 def _um(v, default: Optional[float] = None) -> float:
@@ -141,7 +174,7 @@ def prim_comb(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
                           G.rect(bar, span, stator_x, 0), "comb_stator_bar",
                           mech="anchored"))
 
-    wf_fab = ctx.solid(wf)    # finger width: etched narrower, so the gap widens
+    wf_fab = ctx.solid(wf, g)    # finger width: etched narrower, so the gap widens
     y = -span / 2 + pitch / 2
     for i in range(N):
         # rotor finger reaches right from the rotor bar (layout keeps the drawn
@@ -157,8 +190,7 @@ def prim_comb(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
 
     out = shapes
     if direction == "y":
-        out = [G.Shape(s.layer, s.polygon.rotated(90), s.label, s.mech)
-               for s in shapes]
+        out = [s.placed(s.polygon.rotated(90)) for s in shapes]
     return out
 
 
@@ -243,7 +275,7 @@ def prim_parallel_plate(args, kwargs, ctx: PrimitiveCtx) -> List[G.Shape]:
                 "plate_stator_bar", mech="anchored"),
     ]
     b = (ctx.gap(g) - g) / 2.0          # each face recedes by the etch bias
-    w_fab, h_fab = ctx.solid(W), max(H - b, 0.05)
+    w_fab, h_fab = ctx.solid(W, 8.0), max(H - b, 0.05)   # 8 um between pairs
     for i in range(n):
         x = -total / 2.0 + pitch_x / 2.0 + i * pitch_x
         shapes.append(G.Shape(ctx.device_layer,

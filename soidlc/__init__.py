@@ -43,7 +43,7 @@ def compile_source(src: str, device: Optional[str] = None,
 
     # the etch the process' recipe gives, before anything is designed to it
     from . import closure, fab
-    fab.apply(elab)
+    fab.apply(elab, device)
 
     # design closure: solve free parameters against the spec, then do the
     # final (loud) elaboration with the solved values
