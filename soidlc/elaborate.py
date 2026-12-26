@@ -74,12 +74,23 @@ _LAYER_COLORS = {
 
 
 @dataclass
+class Mask:
+    name: str
+    shapes: str               # pseudo-layer of the shapes it draws
+    gds: int                  # GDSII layer number
+
+
+@dataclass
 class ProcessInfo:
     name: str
     layers: Dict[str, Layer] = field(default_factory=dict)
     order: List[str] = field(default_factory=list)   # top -> bottom
     rules: Dict[str, object] = field(default_factory=dict)
     ctx: PrimitiveCtx = field(default_factory=PrimitiveCtx)
+    # a process that declares no masks still has these three layouts
+    masks: List[Mask] = field(default_factory=lambda: [
+        Mask("SOI", "DEVICE", 1), Mask("TRENCH", "TRENCH", 2),
+        Mask("METAL", "METAL", 3)])
 
     def device(self) -> Optional[Layer]:
         return self.layers.get("DEVICE")
@@ -240,7 +251,28 @@ class Elaborator:
                             for r in g.value}
                    for g in proc.rules}
         self._apply_release_rules(p)
+        if proc.masks:
+            p.masks = self._collect_masks(proc.masks)
         return p
+
+    def _collect_masks(self, defs: List[A.MaskDef]) -> List[Mask]:
+        """The masks that have a layout, each with its GDSII layer: the one
+        given by `gds = n`, else the lowest number still free, in order."""
+        out: List[Mask] = []
+        drawn = [(d, dict(d.action.kwargs)) for d in defs
+                 if "where" not in dict(d.action.kwargs)]   # self-aligned
+        taken = {int(kw["gds"].value) for _, kw in drawn if "gds" in kw}
+        free = (n for n in range(1, 1 << 15) if n not in taken)
+        for d, kw in drawn:
+            args = [A.expr_str(a) for a in d.action.args]
+            shapes = "TRENCH" if "backside" in args else args[0]
+            for m in out:
+                if m.shapes == shapes:
+                    raise ElabError(f"{self._where(d)}masks {m.name} and "
+                                    f"{d.name} both draw {shapes}")
+            gds = int(kw["gds"].value) if "gds" in kw else next(free)
+            out.append(Mask(d.name, shapes, gds))
+        return out
 
     def _apply_release_rules(self, p: ProcessInfo) -> None:
         rel = p.rules.get("release")

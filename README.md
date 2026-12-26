@@ -44,6 +44,7 @@ files   :
           stl  out/comb_resonator.stl     # 3D mesh (binary STL)
           obj  out/comb_resonator.obj     # 3D mesh + per-layer materials
           svg  out/comb_resonator.svg     # top-view layout preview
+          gds  out/comb_resonator.gds     # mask layout (GDSII)
           png  out/comb_resonator.png     # shaded isometric render
 report  : derive/check/solve results with evaluated values
 ```
@@ -257,7 +258,8 @@ The pipeline mirrors the `soidlc` stages from the spec:
    | deformed 3D, mode 1 (comb resonator / accelerometer) | |
    | --- | --- |
    | ![deformed](docs/comb_resonator_fem_island1_mode1_3d.png) | ![deformed accel](docs/accelerometer_fem_island1_mode1_3d.png) |
-10. **Export** (`exporters.py`, `svg.py`, `render.py`) — binary STL, OBJ+MTL
+10. **Export** (`exporters.py`, `gds.py`, `svg.py`, `render.py`) — GDSII masks,
+    binary STL, OBJ+MTL
     (per-layer colours), SVG top view, and a z-buffered isometric PNG from a
     built-in software rasteriser.
 
@@ -830,8 +832,29 @@ A source that does not mean what it says is an error, not a default:
 soidlc: error: line 54: guided_beam() has no parameter 'n_beems'; did you mean 'n_beams'?
 ```
 
-`masks` are checked for their layer names but do not affect the geometry, and
 `chip` is skipped with a warning.
+
+### Mask layout (GDSII)
+
+Every compile writes `<out>.gds`: one flat cell named after the device, 1 nm
+grid, one GDS layer per entry of `masks`. Numbers run from 1 in declaration
+order unless the mask names its own, which is how to match a foundry's map:
+
+```soidl
+masks {
+  mask SOID     -> etch(DEVICE, through, gds = 20)
+  mask TRENCH   -> etch(HANDLE, through, backside, gds = 30)
+  mask PADMETAL -> deposit(METAL, gds = 10)
+  mask OXIDE_RM -> etch(BOX, where = exposed)    // self-aligned: no layout
+}
+```
+
+**Polarity.** On `etch(DEVICE)` and `deposit(METAL)` a polygon is material that
+stays; on a `backside` etch it is the opening. Compare this with the foundry's
+convention before sending a file. The layout is the one *drawn*: an
+as-fabricated geometry (`etch_bias` set) is refused. GDSII has no holes, so
+perforated plates and rings are cut into abutting trapezoids. The backside mask
+is in top-view coordinates, not mirrored.
 
 ## Layout
 
@@ -855,6 +878,7 @@ soidlc/
   mesh.py        triangulation + 2.5D extrusion (watertight grid mesher)
   build3d.py     stack-aware mesh assembly (anchors/box/handle)
   exporters.py   STL + OBJ/MTL writers
+  gds.py         GDSII mask layout writer
   svg.py         top-view SVG preview
   render.py      pure-Python PNG software renderer
   cli.py         `soidlc` command-line entry point

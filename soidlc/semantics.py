@@ -84,6 +84,7 @@ class Checker:
             if "thickness" not in seen:
                 self.err(lay, f"layer {lay.name} has no thickness")
         names = [lay.name for lay in proc.layers]
+        numbers: Dict[int, str] = {}
         for m in proc.masks:
             act = m.action
             fn = act.func.id if isinstance(act, A.Call) \
@@ -96,6 +97,8 @@ class Checker:
                 got = A.expr_str(act.args[0]) if act.args else "nothing"
                 self.err(m, f"mask {m.name}: {fn}() needs a layer of the "
                             f"stack, got {got}{_hint(got, names)}")
+            else:
+                self._mask_options(m, numbers)
         for group in proc.rules:
             if group.name not in RULES or not isinstance(group.value, list):
                 self.err(group, f"unknown rule {group.name!r}"
@@ -105,6 +108,29 @@ class Checker:
                 if r.name not in RULES[group.name]:
                     self.err(r, f"unknown rule {group.name}.{r.name}"
                                 f"{_hint(r.name, RULES[group.name])}")
+
+    def _mask_options(self, m: A.MaskDef, numbers: Dict[int, str]) -> None:
+        for a in m.action.args[1:]:
+            if A.expr_str(a) not in ("through", "backside"):
+                self.err(m, f"mask {m.name}: unknown option {A.expr_str(a)!r} "
+                            f"(known: backside, through)")
+        for k, v in m.action.kwargs:
+            if k == "where":
+                if A.expr_str(v) != "exposed":
+                    self.err(m, f"mask {m.name}: where = {A.expr_str(v)}: "
+                                f"only `exposed` is known")
+            elif k != "gds":
+                self.err(m, f"mask {m.name}: unknown option {k!r}"
+                            f"{_hint(k, ('gds', 'where'))}")
+            elif not (isinstance(v, A.Num) and v.unit is None
+                      and v.value == int(v.value) and 0 <= v.value < 1 << 15):
+                self.err(m, f"mask {m.name}: gds must be a whole number from "
+                            f"0 to 32767, got {A.expr_str(v)}")
+            elif v.value in numbers:
+                self.err(m, f"mask {m.name}: GDS layer {v.value:g} is already "
+                            f"used by {numbers[v.value]}")
+            else:
+                numbers[v.value] = m.name
 
     # ---- expressions ----------------------------------------------------
     def expr(self, e, scope: Set[str],
