@@ -57,7 +57,7 @@ component decoupled_core(wd = 6 um, ws = 5 um, Ld = 160 um) {
   }
 
   // lumped drive stiffness (4 guided y-beams) -> drive-mode handle for solve
-  derive k.x = 4 * (process.DEVICE.E * process.DEVICE.thickness * wd^3) / Ld^3;
+  derive k.x = 4 * (process.DEVICE.E * process.DEVICE.thickness * etched(wd)^3) / Ld^3;
 }
 
 device gyroscope_2mass {

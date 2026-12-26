@@ -17,14 +17,14 @@ from typing import Dict, Iterable, List, Optional, Set
 from . import metrics
 from . import sast as A
 from .primitives import KIND_WORDS, PORTS, SIGNATURES, is_primitive
-from .units import DIMLESS, LENGTH, Dim
+from .units import DIMLESS, LENGTH, TIME, Dim
 
 PRESSURE: Dim = (-1, 1, -2, 0)
 DENSITY: Dim = (-3, 1, 0, 0)
 
 CONSTANTS = ("eps0", "pi")
 FUNCTIONS = {"sqrt": (1, 1), "abs": (1, 1), "etched": (1, 1),
-             "drawn": (1, 1), "min": (1, None), "max": (1, None)}
+             "drawn": (1, 1), "etched_gap": (1, 1), "min": (1, None), "max": (1, None)}
 CONSTRAINTS = ("released", "anchored")
 SIDES = ("left", "right", "top", "bottom", "center")
 ANCHOR_PORTS = ("fixed", "anchor", "anchors", "base")
@@ -37,6 +37,19 @@ RULES = {
                 "hole_size": LENGTH, "hole_pitch": LENGTH},
     "drie": {"aspect_ratio_max": DIMLESS, "footing_margin": LENGTH},
 }
+
+# a recipe: the etch either as measured (cd_bias alone) or as run on the tool
+_POWER: Dim = (2, 1, -3, 0)
+_VOLTAGE: Dim = (2, 1, -3, -1)
+_STEP = {"time": (TIME,), "flow": ((3, 0, -1, 0),), "pressure": (PRESSURE,),
+         "bias": (_POWER, _VOLTAGE)}
+RECIPE = {"cd_bias": (LENGTH,), "reactor": None, "coil": (_POWER,),
+          "cycles": (DIMLESS,), "film_growth": (DIMLESS,),
+          "mask_thickness": (LENGTH,), "trench": (LENGTH,),
+          "etch": _STEP, "passivation": _STEP}
+RECIPE_OPTIONAL = ("cd_bias", "film_growth", "mask_thickness",
+                   "passivation.bias")
+REACTORS = ("bosch", "icp180")
 
 COMPONENT_ITEMS = (A.Port, A.Param, A.Derive, A.Geometry, A.Check)
 DEVICE_ITEMS = (A.Param, A.Derive, A.Inst, A.Net, A.Isolate, A.Constraint,
@@ -108,6 +121,61 @@ class Checker:
                 if r.name not in RULES[group.name]:
                     self.err(r, f"unknown rule {group.name}.{r.name}"
                                 f"{_hint(r.name, RULES[group.name])}")
+                elif r.within is not None:
+                    self.err(r, f"rule {group.name}.{r.name} is a limit and "
+                                f"takes no `within`")
+        for i, rec in enumerate(proc.recipes):
+            if i:
+                self.err(rec, f"recipe {rec.name}: the process already has "
+                              f"one, {proc.recipes[0].name}")
+            self._recipe(rec, proc.masks)
+
+    def _recipe(self, rec: A.Recipe, masks: List[A.MaskDef]) -> None:
+        etched = [m.name for m in masks if isinstance(m.action, A.Call)
+                  and A.expr_str(m.action.func) == "etch"
+                  and [A.expr_str(a) for a in m.action.args[:1]] == ["DEVICE"]]
+        if rec.name not in etched:
+            self.err(rec, f"recipe {rec.name}: only the etch of DEVICE can "
+                          f"have a recipe, and no such mask has this name"
+                          f"{_hint(rec.name, etched)}")
+        seen: Set[str] = set()
+
+        def walk(values, known, prefix):
+            for v in values:
+                name = prefix + v.name
+                if v.name not in known:
+                    self.err(v, f"recipe {rec.name}: unknown value {name!r}"
+                                f"{_hint(v.name, known)}")
+                    continue
+                if name in seen:
+                    self.err(v, f"recipe {rec.name}: {name} is given twice")
+                seen.add(name)
+                if isinstance(known[v.name], dict) != isinstance(v.value, list):
+                    self.err(v, f"recipe {rec.name}: {name} "
+                                + ("is a step: { time, flow, pressure, bias }"
+                                   if isinstance(known[v.name], dict)
+                                   else "is a value, not a group"))
+                elif isinstance(v.value, list):
+                    walk(v.value, known[v.name], name + ".")
+                elif v.name == "reactor" and (
+                        v.within is not None
+                        or A.expr_str(v.value) not in REACTORS):
+                    self.err(v, f"recipe {rec.name}: reactor must be one of "
+                                f"{', '.join(REACTORS)}, with no tolerance")
+        walk(rec.values, RECIPE, "")
+        if "cd_bias" in seen:
+            if len(seen) > 1:
+                self.err(rec, f"recipe {rec.name}: cd_bias is the etch's "
+                              f"measured result; give it alone, or give the "
+                              f"tool's settings to have it computed")
+            return
+        needed = [k for k, v in RECIPE.items() if not isinstance(v, dict)]
+        needed += [f"{s}.{k}" for s in ("etch", "passivation") for k in _STEP]
+        missing = [k for k in needed
+                   if k not in seen and k not in RECIPE_OPTIONAL]
+        if missing:
+            self.err(rec, f"recipe {rec.name}: missing {', '.join(missing)} "
+                          f"(or give the measured cd_bias alone)")
 
     def _mask_options(self, m: A.MaskDef, numbers: Dict[int, str]) -> None:
         for a in m.action.args[1:]:

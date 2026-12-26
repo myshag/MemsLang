@@ -38,7 +38,7 @@ component combdrive(N = 24, g = 2 um, ov = 20 um, wf = 3 um, Lf = 40 um) {
   mech port rotor;
   elec port stator, rotor_el;
 
-  derive dCdx = N * 2 * eps0 * process.DEVICE.thickness / g;
+  derive dCdx = N * 2 * eps0 * process.DEVICE.thickness / etched_gap(g);
   derive F = 0.5 * dCdx;
 
   geometry {

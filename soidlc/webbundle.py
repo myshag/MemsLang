@@ -21,7 +21,8 @@ def _compile_source(src: str, base_dir: Optional[str] = None):
     """Elaborate SOIDL source text and build its 3D mesh; return (elab, result, mesh)."""
     ast = parse(src)
     elab = Elaborator(ast, base_dir=base_dir)
-    from . import closure
+    from . import closure, fab
+    fab.apply(elab)
     overrides = closure.run(elab, None, fem_calibrate=False, fem_h=20.0)
     result = elab.elaborate_device(None, overrides=overrides)
     mesh = build3d.build_mesh(result, elab.process, include_handle=True)

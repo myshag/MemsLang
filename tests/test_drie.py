@@ -8,7 +8,7 @@ mask recedes at its own rate; and the transport's physics: a narrow trench
 starves of F (RIE lag) and keeps less of the film at its bottom.  The
 reference is the published recipe of Zhang et al., Micromachines 14, 846
 (2023) (recipe_physics.ZHANG2023): its plasmas are Ferma's for an Oxford
-ICP180-like reactor with 1.3 % of the wafer open (tests/data, trimmed
+ICP180-like reactor with 1.3 % of the wafer open (soidlc/reactors/solved, trimmed
 ferma_icp summaries), and its measured depth checks the model with its one
 fitted constant. ViennaPS's Bosch example, run in ViennaPS on the same
 parameters, checks it code to code.
@@ -29,7 +29,10 @@ _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
 def _summary(step):
-    with open(os.path.join(_DATA, step + "_icp.json")) as f:
+    path = (os.path.join(plasma._SOLVED, step + ".json")
+            if step.startswith("icp180") else
+            os.path.join(_DATA, step + "_icp.json"))
+    with open(path) as f:
         return json.load(f)
 
 

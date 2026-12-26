@@ -86,7 +86,7 @@ class Parser:
         self.eat("KEYWORD", "process")
         name = self.eat("IDENT").text
         self.eat("PUNCT", "{")
-        layers, masks, rules = [], [], []
+        layers, masks, rules, recipes = [], [], [], []
         while not self.at("PUNCT", "}"):
             if self.accept("KEYWORD", "stack"):
                 self.eat("PUNCT", "{")
@@ -103,13 +103,15 @@ class Parser:
                 while not self.at("PUNCT", "}"):
                     rules.append(self.parse_rule())
                 self.eat("PUNCT", "}")
+            elif self.at("IDENT", "recipe"):
+                recipes.append(self.parse_recipe())
             else:
                 t = self.cur
                 raise ParseError(
                     f"unexpected {t.text!r} in process (line {t.line})"
                 )
         self.eat("PUNCT", "}")
-        return A.Process(name, layers, masks, rules)
+        return A.Process(name, layers, masks, rules, recipes)
 
     def parse_layer(self) -> A.LayerDef:
         self.eat("KEYWORD", "layer")
@@ -134,6 +136,16 @@ class Parser:
         self.accept("PUNCT", ";")
         return A.MaskDef(name, action)
 
+    def parse_recipe(self) -> A.Recipe:
+        self.eat("IDENT", "recipe")
+        name = self._name_text()
+        self.eat("PUNCT", "{")
+        values = []
+        while not self.at("PUNCT", "}"):
+            values.append(self.parse_rule())
+        self.eat("PUNCT", "}")
+        return A.Recipe(name, values)
+
     def parse_rule(self):
         name = self._name_text()
         if self.at("PUNCT", "{"):
@@ -151,8 +163,9 @@ class Parser:
             self.eat("PUNCT", ")")
         self.eat("PUNCT", "=")
         val = self.parse_expr()
+        within = self.parse_expr() if self.accept("KEYWORD", "within") else None
         self.accept("PUNCT", ";")
-        rd = A.RuleDef(name, val)
+        rd = A.RuleDef(name, val, within)
         rd.arg = call_arg  # type: ignore[attr-defined]
         return rd
 

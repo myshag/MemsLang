@@ -42,6 +42,9 @@ PASSIVATION_REACTOR = os.path.join(_REACTORS, "bosch_passivation.ferma")
 # the Oxford Plasmalab System 100 ICP180 of recipe_physics.ZHANG2023
 ICP180_ETCH = os.path.join(_REACTORS, "icp180_etch.ferma")
 ICP180_PASSIVATION = os.path.join(_REACTORS, "icp180_passivation.ferma")
+# steps solved beforehand, used without Ferma when a recipe asks for exactly
+# their reactor and settings ("key"): both of recipe_physics.ZHANG2023
+_SOLVED = os.path.join(_REACTORS, "solved")
 
 @dataclass(frozen=True)
 class EtchPlasma:
@@ -177,6 +180,12 @@ class FermaPlasma:
         key = hashlib.sha1(model + repr(params).encode()).hexdigest()[:16]
         if key in self._memo:
             return self._memo[key]
+        for name in sorted(os.listdir(_SOLVED)):
+            with open(os.path.join(_SOLVED, name)) as f:
+                summary = json.load(f)
+            if summary.get("key") == key:
+                self._memo[key] = summary
+                return summary
         cached = (os.path.join(self.cache_dir, key + "_icp.json")
                   if self.cache_dir else None)
         if cached and os.path.exists(cached):

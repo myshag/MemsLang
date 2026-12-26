@@ -185,12 +185,12 @@ component torsion_bar(L = 120 um, w = 6 um) {
   mech port fixed, hinge;
 
   derive k_theta = (process.DEVICE.E / (2 * (1 + process.DEVICE.nu)))
-                   * ((max(process.DEVICE.thickness, w) / 2)
-                      * (min(process.DEVICE.thickness, w) / 2)^3
-                      * (16/3 - 3.36 * (min(process.DEVICE.thickness, w)
-                                        / max(process.DEVICE.thickness, w))
-                         * (1 - (min(process.DEVICE.thickness, w) / 2)^4
-                              / (12 * (max(process.DEVICE.thickness, w) / 2)^4))))
+                   * ((max(process.DEVICE.thickness, etched(w)) / 2)
+                      * (min(process.DEVICE.thickness, etched(w)) / 2)^3
+                      * (16/3 - 3.36 * (min(process.DEVICE.thickness, etched(w))
+                                        / max(process.DEVICE.thickness, etched(w)))
+                         * (1 - (min(process.DEVICE.thickness, etched(w)) / 2)^4
+                              / (12 * (max(process.DEVICE.thickness, etched(w)) / 2)^4))))
                    / L;
 
   geometry {

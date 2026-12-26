@@ -130,8 +130,21 @@ class TestExport(unittest.TestCase):
     def test_etched_geometry_is_refused(self):
         art = compile_source(self.source("accelerometer"))
         art.process.ctx.etch_bias = 0.1
+        etched = art.elab.elaborate_device()
         with self.assertRaises(ValueError):
-            gds.write_gds(art.result, art.process, os.devnull, "x")
+            gds.write_gds(etched, art.process, os.devnull, "x")
+
+    def test_the_mask_of_a_process_with_a_recipe_is_as_drawn(self):
+        src = self.source()
+        with_recipe = src.replace("  rules {", "  recipe SOID { cd_bias = "
+                                  "0.2 um }\n  rules {", 1)
+        no_solve = [l for l in with_recipe.splitlines()
+                    if not l.strip().startswith(("solve", "require"))]
+        plain = [l for l in no_solve if "cd_bias" not in l]
+        a, b = (self.compile("\n".join(x)) for x in (no_solve, plain))
+        self.assertLess(a.result.model["f0"].value, b.result.model["f0"].value)
+        with open(a.files["gds"], "rb") as fa, open(b.files["gds"], "rb") as fb:
+            self.assertEqual(fa.read(), fb.read())
 
     def test_same_source_same_file(self):
         a, b = (self.compile(self.source()).files["gds"] for _ in range(2))

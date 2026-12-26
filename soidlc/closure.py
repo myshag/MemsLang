@@ -277,13 +277,66 @@ def run(elab, device: Optional[str] = None,
 def enforce_requires(elab, art, device: Optional[str] = None) -> None:
     """Evaluate `require` statements against the final geometry: a violated
     requirement is a compile error, like a connectivity mismatch."""
-    from .elaborate import ElabError
     name = elab.resolve_device_name(device)
     dev = elab.devices[name]
     requires = [it for it in dev.items if isinstance(it, A.Require)]
     if not requires:
         return
-    env = metrics.build_env(elab, art.result)
+    art.errors.extend(_judge(elab, requires, art.result, art.report))
+
+
+def enforce_spread(elab, art, device: Optional[str] = None,
+                   overrides: Optional[dict] = None) -> None:
+    """The same drawn device at both ends of the CD bias its recipe allows:
+    its frequency there, and every `require`, which must hold there too."""
+    from .elaborate import ElabError
+    spread = elab.spread
+    if spread is None or spread.low == spread.high:
+        return
+    name = elab.resolve_device_name(device)
+    requires = [it for it in elab.devices[name].items
+                if isinstance(it, A.Require)]
+    nominal = set(_judge(elab, requires, art.result, []))
+    ctx, kept = elab.process.ctx, dict(vars(elab))
+    marks = [(v, len(v)) for v in (elab.report, elab.warnings, elab.errors)]
+    lines, errors = [], []
+    try:
+        for bias in (spread.low, spread.high):
+            ctx.etch_bias = bias
+            at = f"at a CD bias of {bias:+.3f} um/side"
+            try:
+                res = elab.elaborate_device(name, overrides=overrides,
+                                            quiet=True)
+                found = _judge(elab, requires, res, [])
+            except (ElabError, ValueError) as e:
+                errors.append(f"{at}: {e}")
+                continue
+            f = next((res.model[k] for k in ("f0", "f0_theta")
+                      if k in res.model), None)
+            if f is not None:
+                lines.append(f"fab    {at}: f = {f!r}")
+            # one that fails as designed has been reported already
+            errors += [f"{e}, {at}" for e in found
+                       if e.split(" (actual")[0] not in
+                       {n.split(" (actual")[0] for n in nominal}]
+    finally:
+        vars(elab).update(kept)
+        ctx.etch_bias = spread.nominal
+        for v, n in marks:
+            del v[n:]
+    art.report.extend(lines)
+    if requires and not errors:
+        art.report.append("fab    every requirement met at nominal holds "
+                          "over the whole range")
+    art.errors.extend(errors)
+
+
+def _judge(elab, requires, result, report: List[str]) -> List[str]:
+    """The errors of `requires` on an elaborated device; the ones met go to
+    `report`."""
+    from .elaborate import ElabError
+    errors: List[str] = []
+    env = metrics.build_env(elab, result)
     for rq in requires:
         txt = A.expr_str(rq.expr)
         at = semantics.where(rq.line)
@@ -294,15 +347,16 @@ def enforce_requires(elab, art, device: Optional[str] = None) -> None:
             v = elab._eval(rq.expr, env)
         except metrics.MetricError as e:
             # a requirement nobody could check is not a requirement met
-            art.errors.append(f"{at}require {txt}: cannot be evaluated: {e}")
+            errors.append(f"{at}require {txt}: cannot be evaluated: {e}")
             continue
         except ElabError as e:              # already carries its line
-            art.errors.append(f"require: {e}")
+            errors.append(f"require: {e}")
             continue
         detail = f" (actual: {lhs!r})" if isinstance(lhs, Quantity) else ""
         if v is True:
-            art.report.append(f"require {txt}: ok{detail}")
+            report.append(f"require {txt}: ok{detail}")
         elif v is False:
-            art.errors.append(f"{at}require violated: {txt}{detail}")
+            errors.append(f"{at}require violated: {txt}{detail}")
         else:
-            art.errors.append(f"{at}require {txt}: not a condition")
+            errors.append(f"{at}require {txt}: not a condition")
+    return errors

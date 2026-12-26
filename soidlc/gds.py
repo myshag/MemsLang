@@ -118,11 +118,10 @@ def _real8(v: float) -> bytes:
 def write_gds(result: InstanceResult, proc: ProcessInfo, path: str,
               name: str) -> Dict[str, int]:
     """Write the masks to `path`; returns {mask: number of drawn shapes}."""
-    if proc.ctx.etch_bias:
+    if result.etch_bias:
         raise ValueError(
-            "write_gds needs the geometry as drawn: this process has an etch "
-            "bias set, so the shapes are the etched ones; elaborate with the "
-            "bias at 0")
+            "write_gds needs the geometry as drawn, and these shapes are the "
+            "etched ones: use the elaborator's `drawn` result")
     when = (1970, 1, 1, 0, 0, 0) * 2       # fixed: same source, same file
     cell = re.sub(r"[^A-Za-z0-9_?$]", "_", name)[:32]
     drawn: Dict[str, int] = {}

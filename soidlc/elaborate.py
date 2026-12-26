@@ -81,6 +81,17 @@ class Mask:
 
 
 @dataclass
+class Recipe:
+    """`recipe` of the DEVICE etch, evaluated: soidlc.fab makes the CD bias
+    of it."""
+    name: str
+    line: int
+    values: Dict[str, Quantity]        # "coil", "etch.time", ...
+    tolerance: Dict[str, float]        # the same names, absolute (SI)
+    reactor: str = ""
+
+
+@dataclass
 class ProcessInfo:
     name: str
     layers: Dict[str, Layer] = field(default_factory=dict)
@@ -91,6 +102,7 @@ class ProcessInfo:
     masks: List[Mask] = field(default_factory=lambda: [
         Mask("SOI", "DEVICE", 1), Mask("TRENCH", "TRENCH", 2),
         Mask("METAL", "METAL", 3)])
+    recipe: Optional[Recipe] = None
 
     def device(self) -> Optional[Layer]:
         return self.layers.get("DEVICE")
@@ -111,6 +123,7 @@ class InstanceResult:
     bbox: Tuple[float, float, float, float]
     ports: Dict[str, Tuple[float, float]]
     model: Dict[str, object] = field(default_factory=dict)
+    etch_bias: float = 0.0     # um per side in these shapes; 0 = as drawn
 
 
 def _default_process() -> ProcessInfo:
@@ -152,6 +165,8 @@ class Elaborator:
         self._quiet = False
         self._src, self._line = "", 0      # what is being elaborated
         self._checked: set = set()         # devices that passed the static checks
+        self.drawn: Optional[InstanceResult] = None   # the last one, as drawn
+        self.spread = None                 # soidlc.fab.Spread of the recipe
         self._index()
 
     def _index(self) -> None:
@@ -253,7 +268,44 @@ class Elaborator:
         self._apply_release_rules(p)
         if proc.masks:
             p.masks = self._collect_masks(proc.masks)
+        if proc.recipes:
+            p.recipe = self._collect_recipe(proc.recipes[0])
         return p
+
+    def _collect_recipe(self, rec: A.Recipe) -> Recipe:
+        out = Recipe(rec.name, rec.line, {}, {})
+
+        def walk(values, dims, prefix):
+            for v in values:
+                name = prefix + v.name
+                if isinstance(v.value, list):
+                    walk(v.value, dims[v.name], name + ".")
+                    continue
+                if v.name == "reactor":
+                    out.reactor = A.expr_str(v.value)
+                    continue
+                what = f"recipe {rec.name}: {name}"
+                q = self._eval(v.value, {})
+                dim = next((d for d in dims[v.name] if isinstance(q, Quantity)
+                            and q.dim == d), dims[v.name][0])
+                q = out.values[name] = self._want_dim(v, what, q, dim)
+                if name != "cd_bias" and (q.value < 0 or q.value == 0
+                                          and v.name != "bias"):
+                    raise ElabError(f"{self._where(v)}{what} must be "
+                                    f"positive, got {q!r}")
+                if v.within is None:
+                    continue
+                t = self._eval(v.within, {})
+                # a plain number is a share of the value, else a +- amount
+                if isinstance(t, Quantity) and t.dim == DIMLESS:
+                    t = Quantity(t.value * abs(q.value), dim)
+                t = self._want_dim(v, what + ": the tolerance", t, dim)
+                if t.value < 0 or (name != "cd_bias" and t.value >= q.value):
+                    raise ElabError(f"{self._where(v)}{what}: a tolerance of "
+                                    f"{t!r} on {q!r} makes no sense")
+                out.tolerance[name] = t.value
+        walk(rec.values, semantics.RECIPE, "")
+        return out
 
     def _collect_masks(self, defs: List[A.MaskDef]) -> List[Mask]:
         """The masks that have a layout, each with its GDSII layer: the one
@@ -407,16 +459,19 @@ class Elaborator:
                 raise ElabError(f"{self._where(node)}sqrt() of "
                                 f"{args[0]!r} has no unit")
             return _qfunc(args[0], math.sqrt, half_dim=True)
-        if fname in ("etched", "drawn"):
+        if fname in ("etched", "etched_gap", "drawn"):
             # etched(dim): the as-fabricated value of a drawn in-plane dimension,
             # narrowed by 2 * process.etch_bias (the structural-etch CD loss per
-            # side).  drawn(dim) is the identity.  With bias 0 both are no-ops,
-            # so this only bites once a DRIE calibration sets the bias.
+            # side); etched_gap(dim) the same for a gap, which widens.
+            # drawn(dim) is the identity.  With bias 0 all are no-ops, so this
+            # only bites once a recipe or a DRIE calibration sets the bias.
             q = args[0]
             if fname == "drawn" or not isinstance(q, Quantity):
                 return q
-            b = 2.0 * self.process.ctx.etch_bias * 1e-6      # um -> m
-            return Quantity(max(q.value - b, 0.05e-6), q.dim)
+            q = self._want_dim(node, f"{fname}()'s argument", q, (1, 0, 0, 0))
+            ctx = self.process.ctx
+            side = ctx.solid if fname == "etched" else ctx.gap
+            return Quantity(side(q.um) * 1e-6, q.dim)
         if fname in ("abs",):
             q = args[0]
             return Quantity(abs(q.value), q.dim) if isinstance(q, Quantity) else q
@@ -455,6 +510,14 @@ class Elaborator:
                          quiet: bool = False) -> InstanceResult:
         dev = self.devices[self.resolve_device_name(name)]
         self._check_names(dev)
+        ctx = self.process.ctx
+        if ctx.etch_bias and not quiet:
+            # what goes on the mask, and what the design rules are about
+            bias, ctx.etch_bias = ctx.etch_bias, 0.0
+            try:
+                self.drawn = self.elaborate_device(name, overrides, quiet=True)
+            finally:
+                ctx.etch_bias = bias
         self._overrides = dict(overrides or {})
         self._quiet = quiet
         try:
@@ -499,12 +562,15 @@ class Elaborator:
 
         bbox = G.bbox_of(all_shapes)
         model = self._extract_device_model(insts)
-        result = InstanceResult(all_shapes, bbox, {}, model)
+        result = InstanceResult(all_shapes, bbox, {}, model,
+                                self.process.ctx.etch_bias)
         self._src, self._line = "", dev.line
         if not self._quiet:
             self._check_connectivity(dev, all_shapes, model)
             self._check_constraints(dev, all_shapes)
-            self._check_rules(all_shapes)
+            if not result.etch_bias:
+                self.drawn = result
+            self._check_rules(self.drawn.shapes)
             self._check_device(dev, result)
         return result
 
@@ -1057,6 +1123,17 @@ class Elaborator:
                                    self.process.rules.get("drie", {}))
         self.errors.extend(errors)
         self.report.extend(report)
+
+        recipe = self.process.recipe
+        if recipe is not None and "trench" in recipe.values:
+            w = recipe.values["trench"].um
+            found = drc.narrow_gaps(shapes, 0.99 * w)
+            if found:
+                self.warnings.append(
+                    f"{semantics.where(recipe.line)}recipe {recipe.name} is "
+                    f"computed for a {w:g} um trench, but the layout has a "
+                    f"narrower gap, {found}: it etches slower and with "
+                    f"another CD bias")
 
         # the release etch also eats sideways under the anchors: an island
         # keeps its oxide only where an anchored shape is wider than that

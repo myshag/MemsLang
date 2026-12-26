@@ -15,8 +15,13 @@ Work-around applied here:
     ASGI-driven FEM call in the session.
 """
 import os
+import tempfile
 
 import pytest
+
+# solved etches are kept for the session, not in the user's cache
+_CACHE = tempfile.TemporaryDirectory()
+os.environ["SOIDLC_CACHE"] = _CACHE.name
 
 # One OpenMP thread per process when pytest-xdist runs several of them: the
 # etch solver takes every core otherwise, and the processes then spend their
