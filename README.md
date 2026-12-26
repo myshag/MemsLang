@@ -570,10 +570,38 @@ system compiler and driven through `ctypes`:
   cells, but 88.8 and 91.7 on 125 nm, as without it: the higher growth puts
   back on the walls what the corners lose. Zhang et al.'s scallops grow to
   103 nm (measured 70 - 80), so the yields stay the same at every angle.
-  Left: the ions reflected from the walls. On 250 nm
-  cells 5 s of passivation break through the walls' film where the
+  On 250 nm cells 5 s of passivation break through the walls' film where the
   measurement shows 89 degrees. Ferma's global model does not converge for 5
   and 10 sccm of C₄F₈ at 450 W.
+  **Why the trench comes out too narrow.** The film on the walls has no
+  equilibrium in the model. Few ions meet a wall, F takes off less than a
+  passivation step adds, and the rest stays: on the mask's wall 0.1 µm after 5
+  cycles of Zhang et al.'s recipe, 0.4 after 20 and 1.9 after 100. The ions
+  reach the bottom only between these films, and the silicon stands back by as
+  much. Craigie et al. do see polymer pile up and narrow a trench, but with
+  long passivations; Zhang et al.'s trench is straight.
+
+  The depths are not the problem. Craigie et al.'s SEMs give 0.99 and 0.74 µm
+  per cycle for 6 and 12 s of passivation (`CRAIGIE2002_MEASURED["profile"]`);
+  the model has 0.98 and 0.87 if 1 % of their wafer was open (not given), 0.77
+  and 0.68 with the 10 % assumed above.
+
+  The film's constants are, partly. In trenches 2 and 20 µm wide
+  (`recipe_physics.FILM_IN_TRENCHES`, from a patent's figures) C₄F₈ leaves far
+  more film deep down than the model does (off by a factor of 2.3 rms; 1.7 with
+  CF₂ sticking at 0.01 in place of 5e-4), and SF₆ takes it off the walls at 40 -
+  95 % of the open surface's rate, which with Ferma's flux is 0.065 Å³ per F, not
+  0.03, and hardly any F lost on the film (0.005, not 0.1).
+
+  Those numbers do not repair the model, so the defaults are the old ones. With
+  them and 50 Å³ per ion Zhang et al.'s trench is 4.7 - 7.5 µm wide with nothing
+  fitted to it, but on a knife's edge: 4.5 µm with 15 % less removal by F, 14 with
+  15 % more. And Craigie et al.'s walls, which stand on the SEMs, are etched
+  through at 5 to 10 s of passivation. Real walls stand over a wide range of
+  recipes, so something limits itself that the model lacks. Tried without
+  success: a last 3 - 15 nm of film that only ions remove, ions reflected off the
+  walls, and an ion spread of 1 - 2°. Not tried: film sputtered off the bottom
+  and landing on the walls, and the gases' overlap when they switch.
   **Against ViennaPS** (`tests/test_drie.py::TestAgainstViennaPS`): its Bosch
   example (Ertl & Selberherr 2010, the same Kokkoris et al. coefficients; its
   ions' yields the same at every angle, `B_sp` -1, as here) in
@@ -787,10 +815,10 @@ gives a value a tolerance, as a share or an amount.
 ```
 fab    recipe SOID: measured CD bias per side +0.050 um at 3 um, +0.100 um at 10 um, +0.150 um at 50 um, +- 0.02, 0.02, 0.03 um
 fab    recipe SOID on icp180: the narrowest gap, 3 um, is etched 14.9 of 15.0 um deep
-fab    passivation.time within 2% shifts the CD bias by -0.018 .. +0.022 um at 3 um
+fab    passivation.time within 2% shifts the CD bias by -0.041 .. +0.027 um at 3 um
 closure: solved S.L = 325.822 um  [f_res(M, S) == f0_target; residual -0.00%, ok]
-fab    at a CD bias of +0.012 um at 3 um, +0.062 um at 10 um, +0.102 um at 50 um: f = 20573.6 [freq]
-fab    at a CD bias of +0.092 um at 3 um, +0.142 um at 10 um, +0.202 um at 50 um: f = 19379.8 [freq]
+fab    at a CD bias of -0.011 um at 3 um, +0.039 um at 10 um, +0.079 um at 50 um: f = 20851.6 [freq]
+fab    at a CD bias of +0.097 um at 3 um, +0.147 um at 10 um, +0.207 um at 50 um: f = 19319.1 [freq]
 ```
 
 (The example's `cd_bias` numbers are made up.) `python3 examples/fab_demo.py`
@@ -806,11 +834,12 @@ designed for a perfect etch:      draw S.L = 344.9 um -> etched 18307 Hz
 model's, for gaps from the narrowest to the layer's thickness, and warns. The
 model is fitted to depths, not widths: Zhang et al.'s trench, drawn 6 µm wide, is
 5.9 µm at its bottom on their SEM, and the model leaves 0.5 - 0.6 µm of silicon
-too much on *each* side. Its bias also needs a fine grid (a 3 µm trench 15 µm
-deep: +0.87 µm on 20 cells across, +0.14 on 30, +0.02 on 40, -0.04 on 60); the
-compiler uses 40 and 60 and puts the difference into the range, which says
-nothing about the model's own error. The shifts with a tolerance are the model's
-too and have not been compared with a measurement.
+too much on *each* side ([why](#process-simulation-feature-scale)). Its bias also
+needs a fine grid (a 3 µm trench 15 µm deep: +0.32 µm on 20 cells across, +0.05 on
+30, -0.010 on 40, -0.013 on 60); the compiler uses 40 and 60 and puts the
+difference into the range, which says nothing about the model's own error. The
+shifts with a tolerance are the model's too and have not been compared with a
+measurement.
 
 The two steps of Zhang et al.'s recipe come solved (`reactors/solved`); any other
 coil power, pressure, flow or bias needs the `ferma` and `ferma_icp` binaries,

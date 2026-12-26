@@ -486,13 +486,20 @@ static void grow(double *top, const double *V, double *g, int nx, int nz,
     for (int k = 0; k < n; k++) top[k] = -top[k];
 }
 
-/* both level sets back to distance functions, the top over the substrate */
-static void redistance(double *top, double *sub, double *tmp, int nx, int nz,
-                       double dx) {
+/* both level sets back to distance functions, the top over the substrate.
+ * Redistancing moves a front by a few per cent of a cell where it is curved, and
+ * a film is thinner than that: where it is thinner than a cell its thickness,
+ * the two functions' difference, is put back (`film`: scratch), or the walls
+ * would lose their film here and there and be etched */
+static void redistance(double *top, double *sub, double *tmp, double *film,
+                       int nx, int nz, double dx) {
+    int n = nx * nz;
+    for (int k = 0; k < n; k++) film[k] = sub[k] - top[k];
     reinit(sub, tmp, nx, nz, dx, 2);
     reinit(top, tmp, nx, nz, dx, 2);
-    for (int k = 0; k < nx * nz; k++)
-        if (top[k] > sub[k]) top[k] = sub[k];
+    for (int k = 0; k < n; k++)
+        if (film[k] < dx) top[k] = sub[k] - dmax(film[k], 0.0);
+        else if (top[k] > sub[k]) top[k] = sub[k];
 }
 
 static void drie_core(double *phi, const unsigned char *mask, int nx, int nz,
@@ -579,7 +586,7 @@ static void drie_core(double *phi, const unsigned char *mask, int nx, int nz,
                     if (top[k] > phi[k]) top[k] = phi[k];
             }
             moved += vmax * dt;
-            if (++sc % stride == 0) redistance(top, phi, tmp, nx, nz, dx);
+            if (++sc % stride == 0) redistance(top, phi, tmp, g, nx, nz, dx);
             t += dt;
             out[O_STEPS] += 1;
         }
@@ -664,7 +671,7 @@ static void drie_core(double *phi, const unsigned char *mask, int nx, int nz,
             for (int k = 0; k < n; k++)
                 if (top[k] > phi[k]) phi[k] = top[k];
             moved += vapplied * dt;
-            if (++sc % stride == 0) redistance(top, phi, tmp, nx, nz, dx);
+            if (++sc % stride == 0) redistance(top, phi, tmp, g, nx, nz, dx);
             t += dt;
             out[O_STEPS] += 1;
         }

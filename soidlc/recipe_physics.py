@@ -151,7 +151,26 @@ CRAIGIE2002_MEASURED = dict(
     angle_vs_t_pass={5: 88.95, 6: 88.86, 7: 89.37, 8: 89.43, 9: 89.44, 10: 89.75,
                      11: 89.64, 12: 90.53, 15: 90.63},
     angle_vs_c4f8={5: 83.5, 10: 85.0, 15: 87.0, 20: 89.2, 30: 88.9, 50: 90.0,
-                   60: 89.75, 70: 89.9, 80: 89.85})
+                   60: 89.75, 70: 89.9, 80: 89.85},
+    # read off the SEMs of figs. 5 and 6 with their scale bars (+- 3 %), 60
+    # sccm; for the passivation step's seconds and the trench's drawn width:
+    # the depth and the silicon's width at the top and low down, um
+    profile={(5, 50): (133.0, 52.8, 58.5), (6, 50): (127.5, 53.5, 56.7),
+             (12, 50): (74.1, 50.9, 50.9), (6, 12.5): (105.0, 12.5, 15.8)})
+
+# What the film model has to give without any profile fitted: the film of a
+# c-C4F8 plasma in trenches and its removal by SF6, US 9892932 B2 (Air
+# Liquide), figs. 6a and 6b, trenches 2 and 20 um wide etched for 10 min (fig.
+# 3: 4.9 and 7.9 um/min, so about 24 and 4 times deeper than wide).  nm/min on
+# the open surface, the wall's top, middle and bottom and the trench's bottom.
+# Deposition: 1800 W, 45 mTorr (the text has "mbar"), 150 sccm, no bias, 3 min.
+# Removal: 300 sccm of SF6, 100 W of bias for 10 of every 100 ms, 1 min (at the
+# narrow trench's bottom it is limited by the film there, 45 - 50 nm)
+FILM_IN_TRENCHES = dict(
+    deposition={20: (394.4, 252.8, 177.6, 108.8, 100.3),
+                2: (356.9, 173.3, 52.3, 15.1, 17.0)},
+    removal={20: (402.9, 153.8, 227.5, 180.4, 196.3),
+             2: (274.7, 264.6, 141.4, 31.9, 60.7)})
 
 
 def zhang2023(**kw) -> BoschProcess:
