@@ -38,14 +38,14 @@ RULES = {
     "drie": {"aspect_ratio_max": DIMLESS, "footing_margin": LENGTH},
 }
 
-# a recipe: the etch either as measured (cd_bias alone) or as run on the tool
+# a recipe: the etch as measured (cd_bias), as run on the tool, or both
 _POWER: Dim = (2, 1, -3, 0)
 _VOLTAGE: Dim = (2, 1, -3, -1)
 _STEP = {"time": (TIME,), "flow": ((3, 0, -1, 0),), "pressure": (PRESSURE,),
          "bias": (_POWER, _VOLTAGE)}
 RECIPE = {"cd_bias": (LENGTH,), "reactor": None, "coil": (_POWER,),
           "cycles": (DIMLESS,), "film_growth": (DIMLESS,),
-          "mask_thickness": (LENGTH,), "trench": (LENGTH,),
+          "mask_thickness": (LENGTH,),
           "etch": _STEP, "passivation": _STEP}
 RECIPE_OPTIONAL = ("cd_bias", "film_growth", "mask_thickness",
                    "passivation.bias")
@@ -121,9 +121,9 @@ class Checker:
                 if r.name not in RULES[group.name]:
                     self.err(r, f"unknown rule {group.name}.{r.name}"
                                 f"{_hint(r.name, RULES[group.name])}")
-                elif r.within is not None:
+                elif r.within is not None or r.arg is not None:
                     self.err(r, f"rule {group.name}.{r.name} is a limit and "
-                                f"takes no `within`")
+                                f"takes no `within` and no argument")
         for i, rec in enumerate(proc.recipes):
             if i:
                 self.err(rec, f"recipe {rec.name}: the process already has "
@@ -147,9 +147,17 @@ class Checker:
                     self.err(v, f"recipe {rec.name}: unknown value {name!r}"
                                 f"{_hint(v.name, known)}")
                     continue
-                if name in seen:
-                    self.err(v, f"recipe {rec.name}: {name} is given twice")
-                seen.add(name)
+                full = name if v.arg is None \
+                    else f"{name}({A.expr_str(v.arg)})"
+                if v.arg is not None and name != "cd_bias":
+                    self.err(v, f"recipe {rec.name}: {name} takes no argument")
+                elif full in seen or name == "cd_bias" and name in seen:
+                    self.err(v, f"recipe {rec.name}: {full} is given twice")
+                elif v.arg is None and name == "cd_bias" and any(
+                        s.startswith("cd_bias") for s in seen):
+                    self.err(v, f"recipe {rec.name}: give cd_bias either for "
+                                f"all gaps or for each measured one")
+                seen.add(full)
                 if isinstance(known[v.name], dict) != isinstance(v.value, list):
                     self.err(v, f"recipe {rec.name}: {name} "
                                 + ("is a step: { time, flow, pressure, bias }"
@@ -163,11 +171,7 @@ class Checker:
                     self.err(v, f"recipe {rec.name}: reactor must be one of "
                                 f"{', '.join(REACTORS)}, with no tolerance")
         walk(rec.values, RECIPE, "")
-        if "cd_bias" in seen:
-            if len(seen) > 1:
-                self.err(rec, f"recipe {rec.name}: cd_bias is the etch's "
-                              f"measured result; give it alone, or give the "
-                              f"tool's settings to have it computed")
+        if seen and all(s.startswith("cd_bias") for s in seen):
             return
         needed = [k for k, v in RECIPE.items() if not isinstance(v, dict)]
         needed += [f"{s}.{k}" for s in ("etch", "passivation") for k in _STEP]
@@ -175,7 +179,7 @@ class Checker:
                    if k not in seen and k not in RECIPE_OPTIONAL]
         if missing:
             self.err(rec, f"recipe {rec.name}: missing {', '.join(missing)} "
-                          f"(or give the measured cd_bias alone)")
+                          f"(a measured cd_bias can also stand alone)")
 
     def _mask_options(self, m: A.MaskDef, numbers: Dict[int, str]) -> None:
         for a in m.action.args[1:]:

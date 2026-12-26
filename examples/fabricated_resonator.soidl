@@ -1,7 +1,8 @@
 // The comb resonator designed for the part that leaves the etcher, not for
-// the drawing.  The recipe of the process gives the etch's CD bias and how
-// far it can wander; the flexures are solved so that the ETCHED device is on
-// target, and every requirement has to hold at both ends of the range.
+// the drawing.  The recipe of the process says what the etch does to the
+// silicon, gap by gap, and how it is run; the flexures are solved so that the
+// ETCHED device is on target, and every requirement has to hold at both ends
+// of the range.
 // Compile:  python -m soidlc.cli examples/fabricated_resonator.soidl
 
 import "flexures.soidl";
@@ -20,15 +21,21 @@ process soi15 {
     mask PADMETAL -> deposit(METAL)
   }
 
-  // Zhang et al. 2023 (Micromachines 14, 846) on an ICP180, with 8 s of
-  // passivation in place of their 10 s and the film's growth fitted to their
-  // depth.  Its plasma is among the solved ones, so Ferma is not needed.
   recipe SOID {
+    // Silicon lost per side, measured through three gaps.  THESE NUMBERS ARE
+    // MADE UP: put in what your own test structures show.
+    cd_bias(3 um)  = 0.05 um within 0.02 um;
+    cd_bias(10 um) = 0.10 um within 0.02 um;
+    cd_bias(50 um) = 0.15 um within 0.03 um;
+
+    // The settings, to see that the narrowest gap gets through and what a
+    // drift does: Zhang et al. 2023 (Micromachines 14, 846) on an ICP180,
+    // with 8 s of passivation in place of their 10 s and the film's growth
+    // fitted to their depth.  This plasma comes solved: no Ferma needed.
     reactor     = icp180;
     coil        = 700 W;
     cycles      = 50;
     film_growth = 0.70;
-    trench      = 3 um;             // the comb's gaps
     etch        { time = 8 s;  flow = 100 sccm;  pressure = 40 mTorr;
                   bias = 25 W }
     passivation { time = 8 s within 2%;  flow = 100 sccm;  pressure = 30 mTorr }

@@ -88,6 +88,9 @@ class Recipe:
     line: int
     values: Dict[str, Quantity]        # "coil", "etch.time", ...
     tolerance: Dict[str, float]        # the same names, absolute (SI)
+    # the measured CD bias, um per side: (gap, bias, tolerance), by gap; one
+    # for all gaps has the gap 0
+    measured: List[Tuple[float, float, float]] = field(default_factory=list)
     reactor: str = ""
 
 
@@ -123,7 +126,7 @@ class InstanceResult:
     bbox: Tuple[float, float, float, float]
     ports: Dict[str, Tuple[float, float]]
     model: Dict[str, object] = field(default_factory=dict)
-    etch_bias: float = 0.0     # um per side in these shapes; 0 = as drawn
+    etched: bool = False       # these shapes carry the etch's CD bias
 
 
 def _default_process() -> ProcessInfo:
@@ -167,6 +170,13 @@ class Elaborator:
         self._checked: set = set()         # devices that passed the static checks
         self.drawn: Optional[InstanceResult] = None   # the last one, as drawn
         self.spread = None                 # soidlc.fab.Spread of the recipe
+        # the gaps that the silicon of each primitive call, and of each
+        # component, faces in the drawn layout (measure_gaps)
+        self._site_gaps: Dict[int, list] = {}
+        self._part_gaps: Dict[int, list] = {}
+        self._parts: List[Tuple[int, int]] = []    # sites of each component
+        self._sites = 0
+        self._part = -1                    # the component being elaborated
         self._index()
 
     def _index(self) -> None:
@@ -288,14 +298,13 @@ class Elaborator:
                 q = self._eval(v.value, {})
                 dim = next((d for d in dims[v.name] if isinstance(q, Quantity)
                             and q.dim == d), dims[v.name][0])
-                q = out.values[name] = self._want_dim(v, what, q, dim)
+                q = self._want_dim(v, what, q, dim)
                 if name != "cd_bias" and (q.value < 0 or q.value == 0
                                           and v.name != "bias"):
                     raise ElabError(f"{self._where(v)}{what} must be "
                                     f"positive, got {q!r}")
-                if v.within is None:
-                    continue
-                t = self._eval(v.within, {})
+                t = Quantity(0.0) if v.within is None \
+                    else self._eval(v.within, {})
                 # a plain number is a share of the value, else a +- amount
                 if isinstance(t, Quantity) and t.dim == DIMLESS:
                     t = Quantity(t.value * abs(q.value), dim)
@@ -303,8 +312,20 @@ class Elaborator:
                 if t.value < 0 or (name != "cd_bias" and t.value >= q.value):
                     raise ElabError(f"{self._where(v)}{what}: a tolerance of "
                                     f"{t!r} on {q!r} makes no sense")
-                out.tolerance[name] = t.value
+                if name == "cd_bias":
+                    g = 0.0 if v.arg is None else self._want_dim(
+                        v, what + "'s gap", self._eval(v.arg, {}),
+                        dims[v.name][0]).um
+                    if v.arg is not None and g <= 0:
+                        raise ElabError(f"{self._where(v)}{what}: the gap "
+                                        f"must be positive")
+                    out.measured.append((g, q.um, t.value * 1e6))
+                    continue
+                out.values[name] = q
+                if t.value:
+                    out.tolerance[name] = t.value
         walk(rec.values, semantics.RECIPE, "")
+        out.measured.sort()
         return out
 
     def _collect_masks(self, defs: List[A.MaskDef]) -> List[Mask]:
@@ -461,7 +482,7 @@ class Elaborator:
             return _qfunc(args[0], math.sqrt, half_dim=True)
         if fname in ("etched", "etched_gap", "drawn"):
             # etched(dim): the as-fabricated value of a drawn in-plane dimension,
-            # narrowed by 2 * process.etch_bias (the structural-etch CD loss per
+            # narrowed by twice the CD bias of the component's walls (loss per
             # side); etched_gap(dim) the same for a gap, which widens.
             # drawn(dim) is the identity.  With bias 0 all are no-ops, so this
             # only bites once a recipe or a DRIE calibration sets the bias.
@@ -470,8 +491,10 @@ class Elaborator:
                 return q
             q = self._want_dim(node, f"{fname}()'s argument", q, (1, 0, 0, 0))
             ctx = self.process.ctx
-            side = ctx.solid if fname == "etched" else ctx.gap
-            return Quantity(side(q.um) * 1e-6, q.dim)
+            if fname == "etched_gap":
+                return Quantity(ctx.gap(q.um) * 1e-6, q.dim)
+            ctx.facing = self._part_gaps.get(self._part, ())
+            return Quantity(ctx.solid(q.um) * 1e-6, q.dim)
         if fname in ("abs",):
             q = args[0]
             return Quantity(abs(q.value), q.dim) if isinstance(q, Quantity) else q
@@ -511,13 +534,9 @@ class Elaborator:
         dev = self.devices[self.resolve_device_name(name)]
         self._check_names(dev)
         ctx = self.process.ctx
-        if ctx.etch_bias and not quiet:
+        if ctx.etched and not quiet:
             # what goes on the mask, and what the design rules are about
-            bias, ctx.etch_bias = ctx.etch_bias, 0.0
-            try:
-                self.drawn = self.elaborate_device(name, overrides, quiet=True)
-            finally:
-                ctx.etch_bias = bias
+            self.measure_gaps(name, overrides)
         self._overrides = dict(overrides or {})
         self._quiet = quiet
         try:
@@ -525,7 +544,31 @@ class Elaborator:
         finally:
             self._quiet = False
 
+    def measure_gaps(self, name: Optional[str] = None,
+                     overrides: Optional[Dict[str, object]] = None
+                     ) -> InstanceResult:
+        """Elaborate the device as drawn (`self.drawn`) and note which gaps
+        its silicon faces there: the etch's CD bias depends on them, so every
+        elaboration of the etched device uses the last ones measured."""
+        ctx = self.process.ctx
+        kept, ctx.as_drawn = ctx.as_drawn, True
+        marks = [(v, len(v)) for v in (self.report, self.warnings, self.errors)]
+        try:
+            self.drawn = self.elaborate_device(name, overrides, quiet=True)
+        finally:
+            ctx.as_drawn = kept
+            for v, n in marks:
+                del v[n:]
+        self._site_gaps = drc.facing_gaps(
+            [s for s in self.drawn.shapes if s.layer == ctx.device_layer],
+            ("beam", "meander", "arm", "ring"))
+        self._part_gaps = {
+            i: [g for s in range(a, b) for g in self._site_gaps.get(s, ())]
+            for i, (a, b) in enumerate(self._parts)}
+        return self.drawn
+
     def _elab_device(self, dev: A.Device) -> InstanceResult:
+        self._sites, self._part, self._parts = 0, -1, []
         env: Dict[str, object] = {}
         insts: Dict[str, InstanceResult] = {}
         all_shapes: List[G.Shape] = []
@@ -563,12 +606,12 @@ class Elaborator:
         bbox = G.bbox_of(all_shapes)
         model = self._extract_device_model(insts)
         result = InstanceResult(all_shapes, bbox, {}, model,
-                                self.process.ctx.etch_bias)
+                                self.process.ctx.etched)
         self._src, self._line = "", dev.line
         if not self._quiet:
             self._check_connectivity(dev, all_shapes, model)
             self._check_constraints(dev, all_shapes)
-            if not result.etch_bias:
+            if not result.etched:
                 self.drawn = result
             self._check_rules(self.drawn.shapes)
             self._check_device(dev, result)
@@ -720,7 +763,12 @@ class Elaborator:
             if name in kwargs:
                 kwargs[name] = self._want_dim(call, f"{fname}(): {name}",
                                               kwargs[name], KIND_DIMS.get(kind))
-        return PRIMITIVES[fname](args, kwargs, self.process.ctx)
+        self.process.ctx.facing = self._site_gaps.get(self._sites, ())
+        shapes = PRIMITIVES[fname](args, kwargs, self.process.ctx)
+        for s in shapes:
+            s.site = self._sites
+        self._sites += 1
+        return shapes
 
     def _elab_component(self, comp: A.Component, call: A.Call, env, solves,
                         inst_name: str) -> InstanceResult:
@@ -760,8 +808,10 @@ class Elaborator:
 
         shapes: List[G.Shape] = []
         ports: Dict[str, Tuple[float, float]] = {}
-        caller = self._src, self._line
+        caller = self._src, self._line, self._part
         self._src = comp.src
+        self._part, first = len(self._parts), self._sites
+        self._parts.append((first, first))
         for it in comp.items:
             self._line = it.line
             if isinstance(it, A.Param):
@@ -772,7 +822,8 @@ class Elaborator:
                 self._record_derive(it, local, prefix=comp.name)
             elif isinstance(it, A.Check):
                 self._record_check(it, local, prefix=comp.name)
-        self._src, self._line = caller
+        self._parts[self._part] = (first, self._sites)
+        self._src, self._line, self._part = caller
         model = self._extract_component_model(comp, local, shapes)
         return InstanceResult(shapes, G.bbox_of(shapes), ports, model)
 
@@ -802,8 +853,7 @@ class Elaborator:
         else:
             raise ElabError(f"{self._where(gc)}unknown component {fname!r}")
         dx, dy = self._geom_placement(gc.placement, env, ports)
-        return [G.Shape(s.layer, s.polygon.translated(dx, dy), s.label, s.mech,
-                        s.owner)
+        return [s.placed(s.polygon.translated(dx, dy))
                 for s in local_shapes]
 
     def _geom_placement(self, pl: Optional[A.Placement], env, ports
@@ -1124,16 +1174,9 @@ class Elaborator:
         self.errors.extend(errors)
         self.report.extend(report)
 
-        recipe = self.process.recipe
-        if recipe is not None and "trench" in recipe.values:
-            w = recipe.values["trench"].um
-            found = drc.narrow_gaps(shapes, 0.99 * w)
-            if found:
-                self.warnings.append(
-                    f"{semantics.where(recipe.line)}recipe {recipe.name} is "
-                    f"computed for a {w:g} um trench, but the layout has a "
-                    f"narrower gap, {found}: it etches slower and with "
-                    f"another CD bias")
+        if self.spread is not None:
+            self.warnings += [w for w in self.spread.outside(shapes)
+                              if w not in self.warnings]
 
         # the release etch also eats sideways under the anchors: an island
         # keeps its oxide only where an anchored shape is wider than that
@@ -1213,8 +1256,7 @@ _SIDE_VEC = {"left": (-1, 0), "right": (1, 0), "top": (0, 1), "bottom": (0, -1)}
 
 
 def _translate_result(res: InstanceResult, dx: float, dy: float) -> InstanceResult:
-    shapes = [G.Shape(s.layer, s.polygon.translated(dx, dy), s.label, s.mech,
-                      s.owner)
+    shapes = [s.placed(s.polygon.translated(dx, dy))
               for s in res.shapes]
     x0, y0, x1, y1 = res.bbox
     bbox = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
@@ -1223,8 +1265,7 @@ def _translate_result(res: InstanceResult, dx: float, dy: float) -> InstanceResu
 
 
 def _mirror_result(res: InstanceResult, mx: bool, my: bool) -> InstanceResult:
-    shapes = [G.Shape(s.layer, s.polygon.mirrored(mx, my), s.label, s.mech,
-                      s.owner)
+    shapes = [s.placed(s.polygon.mirrored(mx, my))
               for s in res.shapes]
     fx = -1.0 if mx else 1.0
     fy = -1.0 if my else 1.0
@@ -1234,8 +1275,7 @@ def _mirror_result(res: InstanceResult, mx: bool, my: bool) -> InstanceResult:
 
 def _rotate_result(res: InstanceResult, k90: int) -> InstanceResult:
     deg = 90.0 * (k90 % 4)
-    shapes = [G.Shape(s.layer, s.polygon.rotated(deg), s.label, s.mech,
-                      s.owner)
+    shapes = [s.placed(s.polygon.rotated(deg))
               for s in res.shapes]
     c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
     ports = {k: (x * c - y * s_, x * s_ + y * c)

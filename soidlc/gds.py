@@ -118,7 +118,7 @@ def _real8(v: float) -> bytes:
 def write_gds(result: InstanceResult, proc: ProcessInfo, path: str,
               name: str) -> Dict[str, int]:
     """Write the masks to `path`; returns {mask: number of drawn shapes}."""
-    if result.etch_bias:
+    if result.etched:
         raise ValueError(
             "write_gds needs the geometry as drawn, and these shapes are the "
             "etched ones: use the elaborator's `drawn` result")

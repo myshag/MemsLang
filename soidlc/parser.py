@@ -159,15 +159,13 @@ class Parser:
         call_arg = None
         if self.at("PUNCT", "("):
             self.eat("PUNCT", "(")
-            call_arg = self._name_text()
+            call_arg = self.parse_expr()
             self.eat("PUNCT", ")")
         self.eat("PUNCT", "=")
         val = self.parse_expr()
         within = self.parse_expr() if self.accept("KEYWORD", "within") else None
         self.accept("PUNCT", ";")
-        rd = A.RuleDef(name, val, within)
-        rd.arg = call_arg  # type: ignore[attr-defined]
-        return rd
+        return A.RuleDef(name, val, within, call_arg)
 
     # ---- component / device ---------------------------------------------
     def parse_component(self) -> A.Component:

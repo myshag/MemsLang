@@ -8,7 +8,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from soidlc import compile_source, etch, fab, plasma         # noqa: E402
+from soidlc import compile_source, drc, etch, fab, plasma    # noqa: E402
+from soidlc import geometry as G                             # noqa: E402
 from soidlc.elaborate import ElabError, Elaborator           # noqa: E402
 from soidlc.parser import parse                              # noqa: E402
 from soidlc.primitives import PRIMITIVES, PrimitiveCtx       # noqa: E402
@@ -112,20 +113,89 @@ class TestCalibrate(unittest.TestCase):
         self.assertGreater(a, b)
 
 
+class TestGaps(unittest.TestCase):
+    """Which gap a wall was etched through decides its bias."""
+    TABLE = ((3.0, 0.05), (10.0, 0.12), (50.0, 0.20))
+
+    def test_table_is_linear_between_its_gaps_and_flat_beyond(self):
+        ctx = PrimitiveCtx(bias_table=self.TABLE)
+        for gap, want in ((1.0, 0.05), (3.0, 0.05), (6.5, 0.085),
+                          (10.0, 0.12), (30.0, 0.16), (50.0, 0.20),
+                          (math.inf, 0.20)):
+            self.assertAlmostEqual(ctx.bias(gap), want, 12)
+        self.assertAlmostEqual(ctx.gap(3.0), 3.1, 12)
+        self.assertAlmostEqual(ctx.solid(4.0, 10.0), 3.76, 12)
+        self.assertAlmostEqual(ctx.bias(), 0.20, 12)          # an open field
+        ctx.facing = [(3.0, 30.0), (math.inf, 10.0)]
+        self.assertAlmostEqual(ctx.bias(), (0.05 * 3 + 0.20) / 4, 12)
+        ctx.as_drawn = True
+        self.assertEqual((ctx.bias(), ctx.solid(4.0), ctx.etched),
+                         (0.0, 4.0, False))
+
+    def test_facing_gaps_of_a_layout(self):
+        def shape(x0, x1, y0, y1, label, site, mech="released"):
+            return G.Shape("DEVICE", G.rect_corner(x0, y0, x1 - x0, y1 - y0),
+                           label, mech, site=site)
+        # two beams 8 um apart between anchors; far to the right, nothing
+        shapes = [shape(0, 4, 0, 100, "beam", 0),
+                  shape(12, 16, 0, 100, "beam", 1),
+                  shape(-20, 20, -20, 0, "anchor", 2, "anchored"),
+                  shape(-20, 20, 100, 120, "anchor", 3, "anchored"),
+                  shape(-23, -21, 0, 100, "wall", 4, "anchored")]
+        got = drc.facing_gaps(shapes, ("beam",))
+        self.assertEqual(sorted(got), [0, 1])
+        for site, gaps in ((0, {8.0, 21.0}), (1, {8.0, math.inf})):
+            self.assertEqual({round(g, 6) for g, _ in got[site]}, gaps)
+            # both long sides count in full, the buried ends do not
+            self.assertAlmostEqual(sum(l for _, l in got[site]), 200.0, 6)
+
+    def test_beams_and_fingers_get_their_own_bias(self):
+        src = _with("cd_bias(3 um) = 0.05 um; cd_bias(10 um) = 0.12 um; "
+                    "cd_bias(50 um) = 0.20 um")
+        art = compile_source(src)
+        self.assertEqual(art.errors, [])
+
+        def width(res, label):
+            return {round(min(x1 - x0, y1 - y0), 3) for x0, y0, x1, y1 in (
+                s.polygon.bbox() for s in res.shapes if s.label == label)}
+        self.assertEqual(width(art.elab.drawn, "beam"), {5.0})
+        self.assertEqual(width(art.result, "rotor_finger"), {4.0 - 2 * 0.05})
+        # a pair's beams have 7 um between them and open field outside; the
+        # short tie that joins them has open field on both sides
+        tie, w = sorted(width(art.result, "beam"))
+        self.assertAlmostEqual(tie, 5.0 - 2 * 0.20, 3)
+        self.assertGreater((5.0 - w) / 2, 0.12)
+        self.assertLess((5.0 - w) / 2, 0.20)
+        # and the stiffness formula is about the same beam as the geometry
+        k = [float(re.search(r"k\.x = (\S+)", r)[1]) for r in art.report
+             if "guided_beam.k.x" in r]
+        L = float(re.search(r"S\.L = (\S+) um", "\n".join(art.report))[1])
+        self.assertAlmostEqual(
+            k[0] / (2 * 169e9 * 15e-6 * (w / L) ** 3), 1.0, delta=2e-3)
+
+    def test_one_bias_for_all_gaps_is_the_old_behaviour(self):
+        art = compile_source(_with("cd_bias = 0.1 um"))
+        for s, d in zip(art.result.shapes, art.elab.drawn.shapes):
+            if s.label in ("beam", "rotor_finger"):
+                a, b = (min(q[2] - q[0], q[3] - q[1]) for q in
+                        (s.polygon.bbox(), d.polygon.bbox()))
+                self.assertAlmostEqual(b - a, 0.2, 9)
+
+
 class TestRecipe(unittest.TestCase):
     def test_measured_bias_and_its_range(self):
         art = compile_source(_with("cd_bias = 0.10 um within 0.03 um"))
         self.assertEqual(art.errors, [])
         s = art.elab.spread
-        self.assertAlmostEqual(s.low, 0.07, 9)
-        self.assertAlmostEqual(s.high, 0.13, 9)
+        self.assertAlmostEqual(s.low[0][1], 0.07, 9)
+        self.assertAlmostEqual(s.high[0][1], 0.13, 9)
         self.assertAlmostEqual(_f0(art.result), 20000, delta=200)
         at = [float(re.search(r"f = (\S+)", x)[1]) for x in art.report
               if "at a CD bias" in x]
         self.assertGreater(at[0], 20100)
         self.assertLess(at[1], 19900)
         # the model and the bias are the nominal ones again
-        self.assertAlmostEqual(art.process.ctx.etch_bias, 0.10, 9)
+        self.assertEqual(art.process.ctx.bias_table, s.nominal)
         # the drawn flexures are wider than the etched ones
         self.assertGreater(
             sum(x.polygon.area() for x in art.elab.drawn.shapes),
@@ -143,7 +213,15 @@ class TestRecipe(unittest.TestCase):
                          _src("fabricated_resonator"), re.S)[1]
         for body, word in (
                 ("cd_bias = 0.1 V", "must be a length"),
-                ("cd_bias = 0.1 um; cycles = 5", "give it alone"),
+                ("cd_bias = 0.1 um; cycles = 5", "missing reactor, coil"),
+                ("cd_bias = 0.1 um; cd_bias(3 um) = 0.2 um", "given twice"),
+                ("cd_bias(3 um) = 0.1 um; cd_bias = 0.2 um", "either for all"),
+                ("cd_bias(3 um) = 0.1 um; cd_bias(3 um) = 0.2 um",
+                 "given twice"),
+                ("cd_bias(3 V) = 0.1 um", "gap must be a length"),
+                ("cd_bias(0 um) = 0.1 um", "must be positive"),
+                (full.replace("coil        =", "coil(3 um) ="),
+                 "takes no argument"),
                 ("cd_bias = 0.1 um; cd_bias = 0.2 um", "given twice"),
                 ("cycels = 5", "'cycles'"),
                 ("coil = 700 W", "missing reactor, cycles"),
@@ -173,65 +251,82 @@ class TestRecipe(unittest.TestCase):
         e = Elaborator(parse(_src("fabricated_resonator").replace("700 W",
                                                                   "650 W")))
         with self.assertRaises(ElabError) as cm:
-            fab.apply(e, none)
+            fab.apply(e, ferma=none)
         self.assertIn("ferma", str(cm.exception))
         self.assertIn("cd_bias", str(cm.exception))
 
 
 class TestSpread(unittest.TestCase):
     """How the range is put together, with a stand-in for the etch: 0.1 um at
-    8 s of passivation, 0.02 less per second more, 0.01 more on the coarse
-    grid, and 0.3 um of depth per cycle."""
+    8 s of passivation and a 3 um gap, 0.02 less per second more, 0.01 less
+    per um of gap, 0.01 more on the coarse grid, 0.31 um of depth per cycle."""
 
     def spread(self, src):
-        def run(values, ferma, depth, cells):
+        def run(values, ferma, depth, gap, dx):
             t = values["passivation.time"].value
-            b = 0.1 - 0.02 * (t - 8.0) + (0.01 if cells == fab._COARSE else 0.0)
+            b = 0.1 - 0.02 * (t - 8.0) - 0.01 * (gap - 3.0)
+            if dx > 3.0 / fab._FINE + 1e-9:
+                b += 0.01
             d = min(depth, 0.31 * values["cycles"].value)
-            return fab.CDBias(b, 0.0, 3.0, 3.0 + 2 * b, d, d >= depth)
+            self.widths.add(round(gap, 6))
+            return fab.CDBias(b, 0.0, gap, gap + 2 * b, d, d >= depth)
+        self.widths = set()
         e = Elaborator(parse(src))
         with mock.patch.object(fab, "_run_recipe", run):
             fab.apply(e)
         return e
 
-    def test_grid_and_tolerances_add_up(self):
-        e = self.spread(_src("fabricated_resonator").replace(
-            "within 2%", "within 0.5 s"))
-        self.assertAlmostEqual(e.spread.nominal, 0.10, 9)
-        self.assertAlmostEqual(e.spread.low, 0.10 - 0.01 - 0.01, 9)
-        self.assertAlmostEqual(e.spread.high, 0.10 + 0.01 + 0.01, 9)
-        self.assertAlmostEqual(e.process.ctx.etch_bias, 0.10, 9)
-        self.assertEqual(e.errors, [])
+    def source(self, measured=True):
+        s = _src("fabricated_resonator").replace("within 2%", "within 0.5 s")
+        return s if measured else re.sub(r"    cd_bias.*\n", "", s)
+
+    def table(self, t):
+        return [round(b, 6) for _, b in t]
+
+    def test_tolerances_shift_the_measured_bias(self):
+        e = self.spread(self.source())
+        self.assertEqual(self.table(e.spread.nominal), [0.05, 0.10, 0.15])
+        self.assertEqual(self.table(e.spread.low), [0.02, 0.07, 0.11])
+        self.assertEqual(self.table(e.spread.high), [0.08, 0.13, 0.19])
+        self.assertEqual(self.widths, {3.0})        # the narrowest gap
+        self.assertEqual(e.warnings + e.errors, [])
+        self.assertEqual(e.process.ctx.bias_table, e.spread.nominal)
+
+    def test_a_computed_bias_covers_the_gaps_and_warns(self):
+        e = self.spread(self.source(measured=False))
+        self.assertEqual([g for g, _ in e.spread.nominal], [3, 6, 12, 15])
+        self.assertEqual(self.table(e.spread.nominal), [0.1, 0.07, 0.01, -0.02])
+        # +- 0.01 of the grid and +- 0.01 of the passivation's time
+        self.assertEqual(self.table(e.spread.low), [0.08, 0.05, -0.01, -0.04])
+        self.assertEqual(self.table(e.spread.high), [0.12, 0.09, 0.03, 0.0])
+        self.assertEqual(len(e.warnings), 1)
+        self.assertIn("Do not design to it", e.warnings[0])
 
     def test_not_reaching_the_oxide_is_an_error(self):
-        src = _src("fabricated_resonator")
+        src = self.source()
         e = self.spread(src.replace("cycles      = 50", "cycles = 40"))
         self.assertEqual(len(e.errors), 1)
-        self.assertIn("stops at 12.4 of 15.0 um", e.errors[0])
+        self.assertIn("only 12.4 of 15.0 um deep", e.errors[0])
         # reached as set, not at the low end of the tolerance
         e = self.spread(src.replace("cycles      = 50",
                                     "cycles = 50 within 10%"))
         self.assertEqual(len(e.errors), 1)
         self.assertIn("cycles at the low end", e.errors[0])
 
-    def test_a_narrower_gap_in_the_layout_is_a_warning(self):
-        e = self.spread(_src("fabricated_resonator").replace(
-            "g = 3 um", "g = 2 um"))
-        e.elaborate_device()
-        self.assertTrue(any("3 um trench" in w for w in e.warnings), e.warnings)
-        e = self.spread(_src("fabricated_resonator"))
-        e.elaborate_device()
-        self.assertEqual(e.warnings, [])
+    def test_a_gap_narrower_than_any_measured_is_a_warning(self):
+        art = compile_source(_with("cd_bias(5 um) = 0.05 um"))
+        self.assertTrue(any("a gap of 3 um" in w and "5 um the CD bias" in w
+                            for w in art.warnings), art.warnings)
 
 
 class TestReference(unittest.TestCase):
     def test_example_lands_on_target_after_the_etch(self):
         art = compile_source(_src("fabricated_resonator"))
         self.assertEqual(art.errors, [])
-        s = art.elab.spread
-        self.assertTrue(math.isclose(s.nominal, -0.039, abs_tol=0.02), s)
-        self.assertLess(s.high - s.low, 0.25)
+        self.assertEqual(art.warnings, [])
         self.assertAlmostEqual(_f0(art.result), 20000, delta=200)
+        self.assertTrue(any("3 um, is etched 14.9 of 15.0" in r
+                            for r in art.report), art.report)
 
 
 if __name__ == "__main__":
