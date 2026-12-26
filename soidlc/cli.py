@@ -61,6 +61,7 @@ def main(argv=None) -> int:
             art.elab, art.result, art.mesh, n_modes=6)
         with open(args.web, "w") as f:
             json.dump(bundle, f)
+        art.warnings.extend("web: " + w for w in bundle["meta"]["warnings"])
         if not args.quiet:
             print(f"web     : {args.web}")
 

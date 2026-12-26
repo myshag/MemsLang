@@ -14,7 +14,15 @@ Work-around applied here:
     transport, and ``test_compile_endpoint_ok`` is the FIRST (and only)
     ASGI-driven FEM call in the session.
 """
+import os
+
 import pytest
+
+# One OpenMP thread per process when pytest-xdist runs several of them: the
+# etch solver takes every core otherwise, and the processes then spend their
+# time waiting for each other (minutes instead of seconds).
+if "PYTEST_XDIST_WORKER" in os.environ:
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 
 def pytest_configure(config):
@@ -37,7 +45,6 @@ def _warm_bundle_cache():
     try:
         from webapp.backend import app as backend
         from soidlc import webbundle
-        import os
 
         path = os.path.join(backend.EXAMPLES, "comb_resonator.soidl")
         mtime = os.path.getmtime(path)

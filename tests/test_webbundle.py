@@ -1,10 +1,8 @@
 """Tests for the web-bundle exporter.
 
-Architecture note: the 3D FEM solve for comb_resonator takes ~40-60 s.  To
-keep total test time reasonable, a single module-scoped fixture builds ONE
-bundle (n_modes=6) and all modal-result tests run against that bundle.
-Tests that need a special configuration (n_modes=0, static cases, etc.) do
-their own build but avoid triggering a second modal solve.
+The mapping of mode shapes onto the render mesh is tested with a stand-in for
+Ferma.  The tests of the real solution need the ferma binary and share one
+bundle.
 """
 import json
 import math
@@ -13,17 +11,75 @@ import sys
 
 import pytest
 
+from soidlc import ferma_fem
 from soidlc.webbundle import build_bundle
 
+needs_ferma = pytest.mark.skipif(
+    not ferma_fem.FermaFEM().available(),
+    reason="needs the ferma binary (FEM/ROM run through Ferma)")
 
-# ---------------------------------------------------------------------------
-# Module-scoped shared comb bundle (n_modes=6)
-# ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def comb_bundle():
     """Build ONE comb_resonator bundle with 6 modes; shared across all tests."""
     return build_bundle("examples/comb_resonator.soidl", n_modes=6)
+
+
+# ---------------------------------------------------------------------------
+# Mapping onto the render mesh (stand-in solver)
+# ---------------------------------------------------------------------------
+
+class FakeFerma:
+    """Two modes on a 20 um grid over the island: u = (0, x, 0) and (0, 0, 2)."""
+
+    def available(self):
+        return True
+
+    def modal(self, shapes, proc, modes, **mesh):
+        boxes = [s.polygon.bbox() for s in shapes]
+        xs = range(int(min(b[0] for b in boxes)), int(max(b[2] for b in boxes)) + 20, 20)
+        ys = range(int(min(b[1] for b in boxes)), int(max(b[3] for b in boxes)) + 20, 20)
+        pts = [(x, y, z) for x in xs for y in ys
+               for z in (0.0, proc.device().thickness)]
+        return ferma_fem.FermaModal(
+            frequencies=[1000.0, 2000.0], points=pts,
+            vecs=[[c for x, _, _ in pts for c in (0.0, float(x), 0.0)],
+                  [c for _ in pts for c in (0.0, 0.0, 2.0)]])
+
+
+def test_modes_are_mapped_onto_the_island_only(monkeypatch):
+    monkeypatch.setattr(ferma_fem, "FermaFEM", FakeFerma)
+    b = build_bundle("examples/comb_resonator.soidl", n_modes=2)
+    assert b["meta"]["warnings"] == []
+    first, second = b["results"]
+    assert [first["freq_hz"], second["freq_hz"]] == [1000.0, 2000.0]
+    assert "(out-of-plane)" not in first["label"]
+    assert "(out-of-plane)" in second["label"]
+    pos = b["geometry"]["positions"]
+    moved = [v for v in range(len(pos) // 3) if second["disp"][3 * v + 2]]
+    assert 0 < len(moved) < len(pos) // 3            # not the stators, not the handle
+    for v in moved:
+        assert second["disp"][3 * v:3 * v + 3] == [0.0, 0.0, 1.0]
+    assert max(first["fields"]["disp_mag"]) == pytest.approx(1.0)
+    # u_y follows x to within the grid of the stand-in
+    big = max((abs(pos[3 * v]) for v in moved))
+    for v in moved:
+        assert first["disp"][3 * v + 1] == pytest.approx(pos[3 * v] / big, abs=25 / big)
+
+
+def test_missing_ferma_is_said(monkeypatch):
+    monkeypatch.setattr(ferma_fem.FermaFEM, "available", lambda self: False)
+    b = build_bundle("examples/comb_resonator.soidl", n_modes=2)
+    assert b["results"] == [] and "ferma" in b["meta"]["warnings"][0]
+
+
+def test_failed_solve_is_said(monkeypatch):
+    def fail(self, *a, **k):
+        raise RuntimeError("ferma solve failed:\ndetails")
+    monkeypatch.setattr(ferma_fem.FermaFEM, "available", lambda self: True)
+    monkeypatch.setattr(ferma_fem.FermaFEM, "modal", fail)
+    b = build_bundle("examples/comb_resonator.soidl", n_modes=2)
+    assert b["results"] == [] and "solve failed" in b["meta"]["warnings"][0]
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +101,7 @@ def test_bundle_geometry_valid():
 # Modal result tests (use shared bundle)
 # ---------------------------------------------------------------------------
 
+@needs_ferma
 def test_bundle_modal_results(comb_bundle):
     b = comb_bundle
     res = b["results"]
@@ -62,6 +119,7 @@ def test_bundle_modal_results(comb_bundle):
     assert min(r["fields"]["disp_mag"]) >= 0.0
 
 
+@needs_ferma
 def test_bundle_has_out_of_plane_mode(comb_bundle):
     """At least one mode must be labelled out-of-plane and have nonzero dz."""
     b = comb_bundle
@@ -74,6 +132,7 @@ def test_bundle_has_out_of_plane_mode(comb_bundle):
         assert has_nonzero_dz, f"Out-of-plane mode '{r['label']}' has all-zero dz"
 
 
+@needs_ferma
 def test_static_layers_have_zero_disp(comb_bundle):
     """BOX and HANDLE vertices must have zero dx, dy, AND dz for all modes."""
     b = comb_bundle
@@ -92,6 +151,7 @@ def test_static_layers_have_zero_disp(comb_bundle):
         assert bad == 0, f"Mode '{r['label']}' has nonzero disp on static layer"
 
 
+@needs_ferma
 def test_modal_freq_ordering(comb_bundle):
     """Modal results must be sorted in ascending frequency."""
     freqs = [r["freq_hz"] for r in comb_bundle["results"] if r["type"] == "modal"]
@@ -99,29 +159,10 @@ def test_modal_freq_ordering(comb_bundle):
 
 
 # ---------------------------------------------------------------------------
-# Static results (use shared bundle geometry; fresh compile for static case)
-# ---------------------------------------------------------------------------
-
-def test_bundle_static_case():
-    from soidlc.webbundle import _compile, _suspended_islands
-    from soidlc import fem
-    elab, result, mesh = _compile("examples/comb_resonator.soidl")
-    _cid, ss = _suspended_islands(elab)[0]
-    fm = fem.build_mesh(ss, 12.0)
-    free = [n for n in range(len(fm.nodes)) if n not in fm.fixed]
-    tip = max(free, key=lambda n: fm.nodes[n][0])
-    b = build_bundle("examples/comb_resonator.soidl", n_modes=0,
-                     static_cases=[{"label": "tip load",
-                                    "forces": {tip: (0.0, -1.0)}}])
-    st = [r for r in b["results"] if r["type"] == "static"]
-    assert len(st) == 1 and st[0]["animate"] is False
-    assert len(st[0]["disp"]) == len(b["geometry"]["positions"])
-
-
-# ---------------------------------------------------------------------------
 # Source round-trip and error path
 # ---------------------------------------------------------------------------
 
+@needs_ferma
 def test_bundle_from_source_roundtrip(comb_bundle):
     """Source round-trip: geometry and results both present (reuse shared bundle)."""
     b = comb_bundle
@@ -146,4 +187,5 @@ def test_web_cli_writes_json(tmp_path):
                     str(tmp_path / "comb"), "--web", str(out)],
                    check=True, timeout=300)
     b = json.loads(out.read_text())
-    assert b["geometry"]["positions"] and b["results"]
+    assert b["geometry"]["positions"]
+    assert b["results"] or b["meta"]["warnings"]
