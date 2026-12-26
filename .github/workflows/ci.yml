@@ -56,8 +56,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install .
-      - name: Compile an example with the installed compiler
+      - name: Compile an example with the installed compiler (its recipe needs the etch kernel and the solved plasmas)
         working-directory: ${{ runner.temp }}
-        run: soidlc "$GITHUB_WORKSPACE/examples/pressure_sensor.soidl" -o sensor && test -s sensor.gds
+        run: soidlc "$GITHUB_WORKSPACE/examples/fabricated_resonator.soidl" -o resonator && test -s resonator.gds
       - run: npm ci && npm run build
         working-directory: webapp/frontend
