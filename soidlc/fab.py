@@ -33,8 +33,8 @@ from .units import Quantity
 
 
 # grid cells across the trench: below 40 the etch at the oxide runs away (a
-# 3 um trench 15 um deep: +0.87, +0.14, +0.02, 0.00, -0.04 um per side on 20,
-# 30, 40, 50 and 60 cells)
+# 3 um trench 15 um deep: +0.32, +0.05, -0.010 and -0.013 um per side on 20,
+# 30, 40 and 60 cells)
 _COARSE, _FINE = 40, 60
 
 

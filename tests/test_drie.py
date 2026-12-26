@@ -13,6 +13,7 @@ ferma_icp summaries), and its measured depth checks the model with its one
 fitted constant. ViennaPS's Bosch example, run in ViennaPS on the same
 parameters, checks it code to code.
 """
+import ctypes
 import json
 import math
 import os
@@ -112,6 +113,47 @@ class TestFilm(unittest.TestCase):
         expect = f.flat_etch_rate() * (f.t_etch - 2.0) * 1e6
         self.assertAlmostEqual(_surface_at(r, 25.0) / expect, 1.0, delta=0.08)
         self.assertAlmostEqual(r.diagnostics["clear_time"], 2.0, delta=0.4)
+
+
+class TestThinFilm(unittest.TestCase):
+    def test_a_film_that_nothing_removes_protects_the_silicon(self):
+        # 8 nm on 100 nm cells, and an etch step without ions, whose F leaves
+        # the film alone but takes 2.8 um off bare silicon: nothing may go.  The
+        # kernel's redistancing used to lose the film here and there on the
+        # curved walls of a finished trench, and 170 nm of silicon with it
+        f = _reference(cycles=1, t_etch=40.0, t_pass=5.0)
+        s = replace(f.surface, alpha_poly=0.0, beta_poly=0.0, stick_poly=0.0,
+                    alpha_mask=0.0, beta_mask=0.0, alpha_dep=0.0)
+        # one radical that hardly sticks: the same film everywhere
+        flux, stick = 1e22, 1e-3
+        cf2 = film.FilmPrecursor("CF2", flux, stick,
+                                 8e-9 / (flux * stick * f.t_pass))
+        f = replace(f, surface=s, precursors=(cf2,))
+        dx, mask_um, depth, width = 0.1, 1.0, 6.0, 14.0
+        nx, j0 = int(width / dx), int(mask_um / dx) + 2
+        nz = j0 + int(depth / dx) + 40
+
+        def void(x, z):                 # a trench 6 um wide, scalloped
+            wall = 3.0 - abs(x - width / 2)
+            if z > 0:
+                wall += 0.1 * abs(math.sin(math.pi * z / 0.4))
+            above = -(z + mask_um)
+            return max(min(wall, depth - z), above)
+        phi = [void((i + 0.5) * dx, (j + 0.5 - j0) * dx)
+               for j in range(nz) for i in range(nx)]
+        mask = bytearray(j < j0 and phi[i + nx * j] <= 0
+                         for j in range(nz) for i in range(nx))
+
+        def etched(fluxes):
+            p = fluxes._params()
+            a = (ctypes.c_double * len(phi))(*phi)
+            etch._load_lib().drie_run(
+                a, (ctypes.c_ubyte * len(mask)).from_buffer_copy(mask), nx, nz,
+                dx, nz + 10, (ctypes.c_double * len(p))(*p),
+                (ctypes.c_double * 8)())
+            return sum(min(1.0, max(0.0, 0.5 + v / dx)) for v in a) * dx * dx
+        lost = etched(f) - etched(replace(f, t_etch=1e-9))
+        self.assertLess(abs(lost) / (2 * depth + 6.0), 0.01)    # um of wall
 
 
 class TestBiasedPassivation(unittest.TestCase):
