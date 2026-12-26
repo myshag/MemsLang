@@ -50,7 +50,8 @@ def main(argv=None) -> int:
                            fem_closure=args.fem_closure,
                            fem_engine=args.fem_engine)
     except Exception as e:  # noqa: BLE001 - surface a clean message
-        print(f"soidlc: error: {e}", file=sys.stderr)
+        for line in str(e).splitlines() or [type(e).__name__]:
+            print(f"soidlc: error: {line}", file=sys.stderr)
         return 1
 
     if args.web:

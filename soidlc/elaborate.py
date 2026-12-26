@@ -13,11 +13,13 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from . import connectivity
+from . import connectivity, drc, semantics
 from . import geometry as G
 from . import sast as A
-from .primitives import PRIMITIVES, PrimitiveCtx, is_primitive
-from .units import (DIMLESS, LENGTH, DimensionError, Quantity, make_quantity)
+from .primitives import (KIND_DIMS, PRIMITIVES, SIGNATURES, PrimitiveCtx,
+                         is_primitive)
+from .units import (DIMLESS, LENGTH, DimensionError, Quantity, dim_name,
+                    make_quantity)
 
 
 # physical constants available to expressions
@@ -37,7 +39,7 @@ class Unknown:
 
 
 class ElabError(Exception):
-    pass
+    """A mistake in the source; the message starts with where it is."""
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +139,8 @@ class Elaborator:
         self.observed_params: Dict[str, Quantity] = {}
         self._overrides: Dict[str, object] = {}
         self._quiet = False
+        self._src, self._line = "", 0      # what is being elaborated
+        self._checked: set = set()         # devices that passed the static checks
         self._index()
 
     def _index(self) -> None:
@@ -151,8 +155,12 @@ class Elaborator:
                 proc = d
             elif isinstance(d, A.Component):
                 self.components[d.name] = d
-            elif isinstance(d, A.Device) and d.name != "__chip__":
-                self.devices[d.name] = d
+            elif isinstance(d, A.Device):
+                if d.name == "__chip__":
+                    self.warnings.append(semantics.where(d.line) + "`chip` is "
+                                         "not implemented; its body is ignored")
+                else:
+                    self.devices[d.name] = d
         if proc is not None:
             self.process = self._build_process(proc)
 
@@ -185,6 +193,7 @@ class Elaborator:
                 self._load_import(d, sub_dir)
         for d in sub.decls:
             if isinstance(d, A.Component):
+                d.src = os.path.basename(abspath)
                 self.components[d.name] = d
             elif not isinstance(d, A.Import):
                 raise SoidlImportError(
@@ -194,8 +203,15 @@ class Elaborator:
 
     # ---- process --------------------------------------------------------
     def _build_process(self, proc: A.Process) -> ProcessInfo:
+        chk = semantics.Checker({}, [])
+        chk.process(proc)
+        if chk.errors:
+            raise ElabError("\n".join(chk.errors))
         p = ProcessInfo(proc.name)
         for ld in proc.layers:
+            for k, v in ld.props:
+                self._want_dim(ld, f"layer {ld.name}: {k}", self._eval(v, {}),
+                               semantics.LAYER_PROPS[k])
             th = 1.0
             material = ""
             props: Dict[str, float] = {}
@@ -217,21 +233,14 @@ class Elaborator:
         if not p.order:
             return _default_process()
         _assign_z(p)
-        p.rules = self._collect_rules(proc.rules)
+        p.rules = {g.name: {r.name: self._want_dim(
+                                r, f"rule {g.name}.{r.name}",
+                                self._eval(r.value, {}),
+                                semantics.RULES[g.name][r.name])
+                            for r in g.value}
+                   for g in proc.rules}
         self._apply_release_rules(p)
         return p
-
-    def _collect_rules(self, rules: List[A.RuleDef]) -> Dict[str, object]:
-        out: Dict[str, object] = {}
-        for rd in rules:
-            if isinstance(rd.value, list):
-                out[rd.name] = self._collect_rules(rd.value)
-            else:
-                try:
-                    out[rd.name] = self._eval(rd.value, {})
-                except Exception:
-                    out[rd.name] = None
-        return out
 
     def _apply_release_rules(self, p: ProcessInfo) -> None:
         rel = p.rules.get("release")
@@ -247,6 +256,32 @@ class Elaborator:
             p.ctx.device_layer = "DEVICE"
         if p.metal():
             p.ctx.metal_layer = "METAL"
+
+    # ---- diagnostics ----------------------------------------------------
+    def _where(self, node=None) -> str:
+        return semantics.where(getattr(node, "line", 0) or self._line,
+                               self._src)
+
+    def _error(self, msg: str, node=None) -> None:
+        """Report a violated rule; the geometry is still built and exported."""
+        text = self._where(node) + msg
+        if text not in self.errors:         # an array repeats its element's
+            self.errors.append(text)
+
+    def _want_dim(self, node, what: str, v, dim):
+        """`v` as a quantity of dimension `dim`; a bare 0 fits any."""
+        if dim is None:
+            return v
+        if isinstance(v, Quantity):
+            if v.dim == dim:
+                return v
+            if v.dim == DIMLESS and v.value == 0:
+                return Quantity(0.0, dim)
+        got = f"{v!r}" if isinstance(v, Quantity) else _symstr(v)
+        if isinstance(v, Quantity) and v.dim == DIMLESS:
+            got += " without a unit"
+        want = "a plain number" if dim == DIMLESS else f"a {dim_name(dim)}"
+        raise ElabError(f"{self._where(node)}{what} must be {want}, got {got}")
 
     # ---- expression evaluation -----------------------------------------
     def _eval(self, node, env: Dict[str, object]):
@@ -294,6 +329,9 @@ class Elaborator:
                 if node.attr == "nu":
                     return Quantity(lay.nu, DIMLESS)
             return Sym(f"process.{layer}.{node.attr}")
+        full = A.expr_str(node)
+        if full in env:                     # a dotted derive, e.g. k.x
+            return env[full]
         base = self._eval(obj, env)
         if isinstance(base, dict) and node.attr in base:
             return base[node.attr]
@@ -316,9 +354,11 @@ class Elaborator:
                 return l ** r
             if op in (">=", "<=", ">", "<", "==", "!="):
                 return _compare(op, l, r)
-        except (TypeError, DimensionError):
-            return Sym(f"({_symstr(l)}{op}{_symstr(r)})")
-        return Sym("?")
+        except (TypeError, DimensionError, ZeroDivisionError) as e:
+            raise ElabError(f"{self._where(node)}{e} in "
+                            f"`{A.expr_str(node)}`") from e
+        raise ElabError(f"{self._where(node)}operator {op!r} is not an "
+                        f"expression operator")
 
     def _eval_call(self, node: A.Call, env):
         fname = node.func.id if isinstance(node.func, A.Name) else None
@@ -326,8 +366,14 @@ class Elaborator:
         kwargs = {k: self._eval(v, env) for k, v in node.kwargs}
         # metric functions injected by the design-closure stage
         if fname and callable(env.get(fname)):
-            return env[fname](*args, **kwargs)
+            try:
+                return env[fname](*args, **kwargs)
+            except DimensionError as e:
+                raise ElabError(f"{self._where(node)}{e}") from e
         if fname == "sqrt":
+            if isinstance(args[0], Quantity) and any(d % 2 for d in args[0].dim):
+                raise ElabError(f"{self._where(node)}sqrt() of "
+                                f"{args[0]!r} has no unit")
             return _qfunc(args[0], math.sqrt, half_dim=True)
         if fname in ("etched", "drawn"):
             # etched(dim): the as-fabricated value of a drawn in-plane dimension,
@@ -343,10 +389,12 @@ class Elaborator:
             q = args[0]
             return Quantity(abs(q.value), q.dim) if isinstance(q, Quantity) else q
         if fname in ("min", "max"):
+            for a in args[1:]:
+                _compare(">=", args[0], a)      # same dimension, or raise
             f = min if fname == "min" else max
             return f(args, key=lambda q: q.value if isinstance(q, Quantity) else q)
-        # unknown function: return a symbolic placeholder (used by derive/check)
-        return Sym(f"{fname or '?'}(...)")
+        raise ElabError(f"{self._where(node)}unknown function "
+                        f"{fname or '?'}()")
 
     # ---- top-level compile ---------------------------------------------
     def resolve_device_name(self, name: Optional[str] = None) -> str:
@@ -358,10 +406,23 @@ class Elaborator:
             raise ElabError(f"unknown device {name!r}")
         return name
 
+    def _check_names(self, dev: A.Device) -> None:
+        """Static checks, once per device; raises with every mistake found."""
+        if dev.name in self._checked:
+            return
+        chk = semantics.Checker(self.components, self.process.layers)
+        for comp in self.components.values():
+            chk.component(comp)
+        chk.device(dev)
+        if chk.errors:
+            raise ElabError("\n".join(chk.errors))
+        self._checked.add(dev.name)
+
     def elaborate_device(self, name: Optional[str] = None,
                          overrides: Optional[Dict[str, object]] = None,
                          quiet: bool = False) -> InstanceResult:
         dev = self.devices[self.resolve_device_name(name)]
+        self._check_names(dev)
         self._overrides = dict(overrides or {})
         self._quiet = quiet
         try:
@@ -377,17 +438,17 @@ class Elaborator:
         self.device_env = env
 
         # first pass: params
+        self._src = ""
         for it in dev.items:
-            if isinstance(it, A.Param) and it.default is not None:
-                try:
-                    env[it.name] = self._eval(it.default, env)
-                except Exception:
-                    pass
+            if isinstance(it, A.Param):
+                self._line = it.line
+                env[it.name] = self._eval(it.default, env)
 
         # resolve solves (best effort) before instancing
         solve_targets = self._plan_solves(dev, env)
 
         for it in dev.items:
+            self._src, self._line = "", it.line
             if isinstance(it, A.Inst):
                 res = self._elab_inst(it, env, insts, solve_targets)
                 for sh in res.shapes:
@@ -398,7 +459,7 @@ class Elaborator:
             elif isinstance(it, A.Derive):
                 self._record_derive(it, env)
             elif isinstance(it, A.Check):
-                self._record_check(it, env)
+                pass            # may use metrics: evaluated on the whole device
             elif isinstance(it, A.Require):
                 pass            # enforced by the design-closure stage
             elif isinstance(it, A.Solve):
@@ -406,8 +467,14 @@ class Elaborator:
 
         bbox = G.bbox_of(all_shapes)
         model = self._extract_device_model(insts)
-        self._check_connectivity(dev, all_shapes, model)
-        return InstanceResult(all_shapes, bbox, {}, model)
+        result = InstanceResult(all_shapes, bbox, {}, model)
+        self._src, self._line = "", dev.line
+        if not self._quiet:
+            self._check_connectivity(dev, all_shapes, model)
+            self._check_constraints(dev, all_shapes)
+            self._check_rules(all_shapes)
+            self._check_device(dev, result)
+        return result
 
     def _plan_solves(self, dev: A.Device, env) -> Dict[str, Quantity]:
         """Best-effort numeric solve.  Currently supports tuning a flexure
@@ -503,7 +570,11 @@ class Elaborator:
         count = 4
         if "count" in kw:
             c = self._eval(kw["count"], env)
-            count = int(c.value) if isinstance(c, Quantity) else int(c)
+            count = int(self._want_dim(kw["count"], "count", c,
+                                       DIMLESS).value)
+        if "place" in kw and count > 4:
+            raise ElabError(f"{self._where(call)}count = {count}, but a "
+                            f"plate has four corners")
         points = self._resolve_points(kw.get("place"), env, insts, count)
         shapes: List[G.Shape] = []
         k_total = 0.0
@@ -543,6 +614,14 @@ class Elaborator:
     def _call_primitive(self, fname, call: A.Call, env) -> List[G.Shape]:
         args = [self._eval(a, env) for a in call.args]
         kwargs = {k: self._eval(v, env) for k, v in call.kwargs}
+        sig = SIGNATURES[fname]
+        for i, v in enumerate(args):
+            args[i] = self._want_dim(call, f"{fname}(): {sig[i][0]}", v,
+                                     KIND_DIMS.get(sig[i][1]))
+        for name, kind, _ in sig:
+            if name in kwargs:
+                kwargs[name] = self._want_dim(call, f"{fname}(): {name}",
+                                              kwargs[name], KIND_DIMS.get(kind))
         return PRIMITIVES[fname](args, kwargs, self.process.ctx)
 
     def _elab_component(self, comp: A.Component, call: A.Call, env, solves,
@@ -565,24 +644,37 @@ class Elaborator:
             elif p.default is not None:
                 val = self._eval(p.default, local)
             else:
-                val = Unknown(Quantity(100e-6, LENGTH))
+                raise ElabError(f"{self._where(call)}{comp.name}() needs "
+                                f"{p.name!r}")
             if isinstance(val, Unknown):
                 # try a solved value for "<inst>.<param>"
                 sv = solves.get(f"{inst_name}.{p.name}")
                 val = sv if sv is not None else val.fallback
+            elif ov is None and p.default is not None:
+                # the default says what the parameter is measured in
+                like = self._eval(p.default, local)
+                if isinstance(like, Quantity):
+                    val = self._want_dim(call, f"{comp.name}(): {p.name}",
+                                         val, like.dim)
             if isinstance(val, Quantity):
                 self.observed_params[f"{base}.{p.name}"] = val
             local[p.name] = val
 
         shapes: List[G.Shape] = []
         ports: Dict[str, Tuple[float, float]] = {}
+        caller = self._src, self._line
+        self._src = comp.src
         for it in comp.items:
-            if isinstance(it, A.Geometry):
+            self._line = it.line
+            if isinstance(it, A.Param):
+                local[it.name] = self._eval(it.default, local)
+            elif isinstance(it, A.Geometry):
                 shapes.extend(self._elab_geometry(it.body, local, ports))
             elif isinstance(it, A.Derive):
                 self._record_derive(it, local, prefix=comp.name)
             elif isinstance(it, A.Check):
                 self._record_check(it, local, prefix=comp.name)
+        self._src, self._line = caller
         model = self._extract_component_model(comp, local, shapes)
         return InstanceResult(shapes, G.bbox_of(shapes), ports, model)
 
@@ -590,10 +682,9 @@ class Elaborator:
         shapes: List[G.Shape] = []
         for node in body:
             if isinstance(node, A.Repeat):
-                lo = self._eval(node.rng.lo, env)
-                hi = self._eval(node.rng.hi, env)
-                lo_i = int(lo.value) if isinstance(lo, Quantity) else int(lo)
-                hi_i = int(hi.value) if isinstance(hi, Quantity) else int(hi)
+                lo_i, hi_i = (int(self._want_dim(
+                    node, "a repeat bound", self._eval(b, env), DIMLESS).value)
+                    for b in (node.rng.lo, node.rng.hi))
                 for i in range(lo_i, hi_i + 1):
                     e2 = dict(env)
                     e2[node.var] = Quantity(float(i), DIMLESS)
@@ -611,7 +702,7 @@ class Elaborator:
         elif fname and is_primitive(fname):
             local_shapes = self._call_primitive(fname, gc.call, env)
         else:
-            return []
+            raise ElabError(f"{self._where(gc)}unknown component {fname!r}")
         dx, dy = self._geom_placement(gc.placement, env, ports)
         return [G.Shape(s.layer, s.polygon.translated(dx, dy), s.label, s.mech,
                         s.owner)
@@ -622,18 +713,21 @@ class Elaborator:
         if pl is None:
             return 0.0, 0.0
         if pl.kind == "at_xy":
-            x = self._eval(pl.x, env)
-            y = self._eval(pl.y, env)
-            return (_as_um(x), _as_um(y))
+            return self._point(pl, env)
         # at_port: use known port coords, else origin
         return ports.get(pl.port, (0.0, 0.0))
+
+    def _point(self, pl: A.Placement, env) -> Tuple[float, float]:
+        x, y = (self._want_dim(pl, f"the {ax} coordinate",
+                               self._eval(e, env), LENGTH).um
+                for ax, e in (("x", pl.x), ("y", pl.y)))
+        return x, y
 
     def _resolve_placement(self, inst: A.Inst, env, insts, res
                           ) -> Tuple[float, float]:
         if inst.placement is not None:
             if inst.placement.kind == "at_xy":
-                return (_as_um(self._eval(inst.placement.x, env)),
-                        _as_um(self._eval(inst.placement.y, env)))
+                return self._point(inst.placement, env)
         return 0.0, 0.0
 
     # ---- model extraction (lumped) -------------------------------------
@@ -679,7 +773,7 @@ class Elaborator:
     def _extract_device_model(self, insts) -> Dict[str, object]:
         dev = self.process.device()
         t = (dev.thickness * 1e-6) if dev else 25e-6
-        rho = 2330.0
+        rho = dev.rho if dev else 2330.0
         m = 0.0
         k = 0.0
         k_theta = 0.0
@@ -730,8 +824,6 @@ class Elaborator:
     def _check_connectivity(self, dev: A.Device,
                             all_shapes: List[G.Shape],
                             model: Optional[Dict[str, object]] = None):
-        if self._quiet:
-            return          # skipped during design-closure iterations
         devlay = self.process.ctx.device_layer
         shapes = [s for s in all_shapes if s.layer == devlay]
         if not shapes:
@@ -891,32 +983,120 @@ class Elaborator:
                 comps.add(comp_of[id(s)])
         return comps
 
+    # ---- constraints and process rules ---------------------------------
+    def _check_constraints(self, dev: A.Device, all_shapes) -> None:
+        """`released(X)` / `anchored(X)` against the silicon X is made of.
+
+        A port names specific shapes, so all of them must comply.  A whole
+        instance may legitimately be both -- a flexure is a released beam with
+        an anchor on its end -- so it needs at least one shape that does.
+        """
+        shapes = [s for s in all_shapes
+                  if s.layer == self.process.ctx.device_layer]
+        for it in dev.items:
+            if not isinstance(it, A.Constraint):
+                continue
+            want = it.call.func.id
+            bad = []
+            for ref in it.call.args:
+                iname, port = _net_refs(ref)[0]
+                own = self._shapes_for_ref(shapes, iname, port)
+                named = port is not None and (
+                    any(port in s.label for s in own)
+                    or port in semantics.ANCHOR_PORTS)
+                ok = [s.mech == want for s in own]
+                if not ok or not (all(ok) if named else any(ok)):
+                    bad.append(_net_desc(ref))
+            text = f"constraint {A.expr_str(it.call)}"
+            if bad:
+                other = "anchored" if want == "released" else "released"
+                self._error(f"{text}: {', '.join(bad)} is {other}, "
+                            f"not {want}", it)
+            else:
+                self.report.append(f"{text}: ok")
+
+    def _check_rules(self, all_shapes) -> None:
+        dev = self.process.device()
+        shapes = [s for s in all_shapes
+                  if s.layer == self.process.ctx.device_layer]
+        if dev is None or not shapes:
+            return
+        errors, report = drc.check(shapes, dev.thickness,
+                                   self.process.rules.get("drie", {}))
+        self.errors.extend(errors)
+        self.report.extend(report)
+
+        # the release etch also eats sideways under the anchors: an island
+        # keeps its oxide only where an anchored shape is wider than that
+        under = self.process.rules.get("release", {}).get("undercut")
+        if under is None:
+            return
+        lost = False
+        for c, ss in self.islands:
+            widths = [min(x1 - x0, y1 - y0) for x0, y0, x1, y1 in
+                      (s.polygon.bbox() for s in ss if s.mech == "anchored")]
+            if widths and max(widths) <= 2 * under.um:
+                lost = True
+                owners = ", ".join(sorted({s.owner for s in ss if s.owner}))
+                self.errors.append(
+                    f"release.undercut = {under.um:g} um: the widest anchor "
+                    f"of island #{c} ({owners}) is {max(widths):.3g} um, so "
+                    f"the release etch detaches it")
+        if not lost:
+            self.report.append(f"rule   release.undercut = {under.um:g} um: "
+                               f"ok (every island keeps its anchor oxide)")
+
+    def _check_device(self, dev: A.Device, result: InstanceResult) -> None:
+        checks = [it for it in dev.items if isinstance(it, A.Check)]
+        if not checks:
+            return
+        from . import metrics            # lazy: metrics needs reduce
+        env = metrics.build_env(self, result)
+        for it in checks:
+            self._line = it.line
+            try:
+                self._record_check(it, env)
+            except metrics.MetricError as e:
+                self._error(f"check {A.expr_str(it.expr)}: {e}", it)
+
     # ---- derive / check reporting --------------------------------------
     def _record_derive(self, it: A.Derive, env, prefix: str = ""):
-        if self._quiet:
-            return
-        tag = f"{prefix}." if prefix else ""
-        try:
-            v = self._eval(it.expr, env)
+        v = self._eval(it.expr, env)
+        if it.op == "=":
+            env[it.target] = v              # later expressions may use it
+        if not self._quiet:
+            tag = f"{prefix}." if prefix else ""
             self.report.append(f"derive {tag}{it.target} {it.op} {v!r}")
-        except Exception as e:
-            self.report.append(f"derive {tag}{it.target} {it.op} <unresolved: {e}>")
 
     def _record_check(self, it: A.Check, env, prefix: str = ""):
+        """`check` is a rule: a false one is an error, unless it says `warn`
+        (a warning) or `report` (just the value)."""
         if self._quiet:
             return
-        tag = f"{prefix}: " if prefix else ""
-        try:
+        text = f"{prefix + ': ' if prefix else ''}{A.expr_str(it.expr)}"
+        if it.mode == "within":
+            l, r = (self._eval(e, env) for e in (it.expr.left, it.expr.right))
+            tol = self._want_dim(it, "a tolerance", self._eval(it.tail, env),
+                                 DIMLESS)
+            _compare("==", l, r)            # same dimension, or raise
+            v = abs(l.value - r.value) <= tol.value * abs(r.value)
+            text += f" within {tol!r}"
+        else:
             v = self._eval(it.expr, env)
-            status = "ok" if (v is True or (isinstance(v, bool) and v)) else v
-            line = f"check  {tag}{_symstr(v)}"
-            if it.mode == "warn" and isinstance(it.tail, str):
-                line += f"   [warn: {it.tail}]"
-            elif it.mode:
-                line += f"   [{it.mode}]"
-            self.report.append(line)
-        except Exception as e:
-            self.report.append(f"check  {tag}<unresolved: {e}>")
+        if it.mode == "report":
+            self.report.append(f"check  {text}: {_symstr(v)}")
+        elif v is True:
+            self.report.append(f"check  {text}: ok")
+        elif v is not False:
+            self._error(f"check {text}: not a condition (it is "
+                        f"{_symstr(v)}); add `report` to print a value", it)
+        elif it.mode == "warn":
+            msg = f"{self._where(it)}check {text} fails" \
+                + (f": {it.tail}" if it.tail else "")
+            if msg not in self.warnings:
+                self.warnings.append(msg)
+        else:
+            self._error(f"check failed: {text}", it)
 
 
 # ---------------------------------------------------------------------------
@@ -1009,14 +1189,6 @@ def _bbox_anchor(bbox, side: str) -> Tuple[float, float]:
     }.get(side, (cx, cy))
 
 
-def _as_um(v) -> float:
-    if isinstance(v, Quantity):
-        if v.dim == LENGTH:
-            return v.um
-        return v.value
-    return float(v)
-
-
 def _symstr(v) -> str:
     if isinstance(v, Quantity):
         return repr(v)
@@ -1024,6 +1196,10 @@ def _symstr(v) -> str:
 
 
 def _compare(op, l, r):
+    if isinstance(l, Quantity) and isinstance(r, Quantity) \
+            and l._unify_dim(r) is None:
+        raise DimensionError(f"cannot compare {dim_name(l.dim)} with "
+                             f"{dim_name(r.dim)}")
     lv = l.value if isinstance(l, Quantity) else l
     rv = r.value if isinstance(r, Quantity) else r
     if op == ">=":

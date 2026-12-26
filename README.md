@@ -796,13 +796,42 @@ from Python. `route` therefore takes a length and a direction like `beam`
 does, and `route_path` covers the polyline case for Python callers.
 
 Best-effort / partial: `solve` (a numeric fallback length is used unless a
-closed-form is known); `constraint` calls are reported but not enforced
-(island anchoring is checked independently); DRC rules beyond release-hole
-generation are not yet enforced. Behavioural
+closed-form is known). Behavioural
 exports (Verilog-A / SPICE) and FEM hand-off are out of scope for this v0.1,
-which targets the 3D-model deliverable. Unknown functions inside
-`derive`/`check` degrade gracefully to a symbolic report entry rather than
-failing the build.
+which targets the 3D-model deliverable.
+
+### What the compiler refuses
+
+A source that does not mean what it says is an error, not a default:
+
+- **Names** (`semantics.py`, before any geometry; exit code 1, every mistake
+  listed with its line). Unknown, missing or repeated arguments of components
+  and primitives, undefined names, unknown functions, constraints, layers,
+  layer properties and rules, instances and ports that do not exist, and
+  statements placed where they have no effect.
+- **Dimensions** (exit code 1; inside `require` and `solve`, 2). An argument must have the dimension of the
+  parameter's default (`w = 4 kHz`, or `w = 4` with no unit, is refused where
+  the default is `4 um`), and sums and comparisons must match: `f_res(M) >= 5 um`
+  used to compare the bare numbers.
+- **Rules the device states** (exit code 2, the geometry is still written).
+  - `check` that is false; with `warn "..."` it is a warning, with `report` it
+    only prints the value, and `check a == b within 5%` takes a tolerance.
+  - `require` that is false *or cannot be evaluated*, and a `solve` that ends
+    outside its tolerance.
+  - `constraint released(...)` / `anchored(...)`: all of a port's silicon must
+    comply; a whole instance needs at least one such shape.
+  - `drie.aspect_ratio_max`: no gap narrower than thickness / ratio.
+  - `drie.footing_margin`: no silicon narrower than two margins, since the
+    notch at the BOX eats that much from each side.
+  - `release.undercut`: every anchored island keeps an anchor wider than two
+    undercuts, or the release etch frees it.
+
+```
+soidlc: error: line 54: guided_beam() has no parameter 'n_beems'; did you mean 'n_beams'?
+```
+
+`masks` are checked for their layer names but do not affect the geometry, and
+`chip` is skipped with a warning.
 
 ## Layout
 
@@ -815,6 +844,8 @@ soidlc/
   primitives.py  primitive -> 2D polygon generators
   lib/*.soidl    standard library, written in SOIDL (flexures, membranes)
   elaborate.py   hierarchy expansion, placement, model extraction
+  semantics.py   static checks: names, arguments, ports, references
+  drc.py         DRIE design rules on the drawn layout (gaps, widths)
   connectivity.py electrical island extraction + net/isolate verification
   ferma_emit.py  emit a device island as a Ferma (.ferma) structural deck
   ferma_fem.py   drive Ferma's 3D FEM (modal + mode shapes) for the device

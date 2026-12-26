@@ -15,28 +15,12 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Tuple
 
-from . import metrics
+from . import metrics, semantics
 from . import sast as A
 from .units import Quantity
 
 MAX_EVALS = 160
 MULT_LO, MULT_HI = 0.2, 5.0
-
-
-def _expr_str(e) -> str:
-    if isinstance(e, A.Binary):
-        return f"{_expr_str(e.left)} {e.op} {_expr_str(e.right)}"
-    if isinstance(e, A.Unary):
-        return f"{e.op}{_expr_str(e.operand)}"
-    if isinstance(e, A.Call):
-        return f"{_expr_str(e.func)}({', '.join(_expr_str(a) for a in e.args)})"
-    if isinstance(e, A.Member):
-        return f"{_expr_str(e.obj)}.{e.attr}"
-    if isinstance(e, A.Name):
-        return e.id
-    if isinstance(e, A.Num):
-        return f"{e.value:g}{' ' + e.unit if e.unit else ''}"
-    return "?"
 
 
 def _as_value(v) -> float:
@@ -166,6 +150,8 @@ def run(elab, device: Optional[str] = None,
             return 0.02
     tols = [_tol_of(s) for s in targets]
 
+    failure = [None]            # why the last candidate could not be scored
+
     def penalty(mults: List[float]) -> float:
         ov = overrides_for(mults)
         try:
@@ -177,7 +163,8 @@ def run(elab, device: Optional[str] = None,
             for rq in requires:
                 p += (_residual(elab, rq.expr, env) / 0.02) ** 2
             return p
-        except Exception:
+        except Exception as e:  # noqa: BLE001 - reported if it is the start
+            failure[0] = e
             return 1e6
         finally:
             _truncate()
@@ -226,9 +213,9 @@ def run(elab, device: Optional[str] = None,
 
     overrides, best_mults, val, n_evals = solve_once()
     if overrides is None:
-        elab.warnings.append(
-            "closure: spec metrics could not be evaluated; "
-            "solve targets left at their declared values")
+        elab.errors.append(
+            f"closure: the spec cannot be evaluated, so nothing was solved: "
+            f"{failure[0]}")
         return {}
 
     cal_lines: List[str] = []
@@ -272,11 +259,16 @@ def run(elab, device: Optional[str] = None,
             except Exception:
                 tol = None
         q = overrides[s.target]
-        status = "ok" if (tol is None or abs(r) <= tol) \
-            else f"OUT OF TOLERANCE (allowed {tol:.1%})"
+        met = tol is None or abs(r) <= tol
+        status = "ok" if met else f"OUT OF TOLERANCE (allowed {tol:.1%})"
+        if not met:
+            elab.errors.append(
+                f"{semantics.where(s.line)}solve {s.target}: no value found "
+                f"for {A.expr_str(s.expr)}; the closest is {q!r}, off by "
+                f"{r:+.1%} (allowed {tol:.1%})")
         elab.report.append(
             f"closure: solved {s.target} = {q!r}  "
-            f"[{_expr_str(s.expr)}; residual {r:+.2%}, {status}]")
+            f"[{A.expr_str(s.expr)}; residual {r:+.2%}, {status}]")
     elab.report.append(
         f"closure: {n_evals} design evaluations, total penalty {val:.3e}")
     return overrides
@@ -285,30 +277,32 @@ def run(elab, device: Optional[str] = None,
 def enforce_requires(elab, art, device: Optional[str] = None) -> None:
     """Evaluate `require` statements against the final geometry: a violated
     requirement is a compile error, like a connectivity mismatch."""
+    from .elaborate import ElabError
     name = elab.resolve_device_name(device)
     dev = elab.devices[name]
     requires = [it for it in dev.items if isinstance(it, A.Require)]
     if not requires:
         return
-    try:
-        env = metrics.build_env(elab, art.result)
-    except Exception as e:  # noqa: BLE001
-        art.warnings.append(f"require: metrics unavailable ({e})")
-        return
+    env = metrics.build_env(elab, art.result)
     for rq in requires:
-        txt = _expr_str(rq.expr)
+        txt = A.expr_str(rq.expr)
+        at = semantics.where(rq.line)
         try:
             lhs = None
             if isinstance(rq.expr, A.Binary):
                 lhs = elab._eval(rq.expr.left, env)
             v = elab._eval(rq.expr, env)
         except metrics.MetricError as e:
-            art.warnings.append(f"require {txt}: not evaluable ({e})")
+            # a requirement nobody could check is not a requirement met
+            art.errors.append(f"{at}require {txt}: cannot be evaluated: {e}")
+            continue
+        except ElabError as e:              # already carries its line
+            art.errors.append(f"require: {e}")
             continue
         detail = f" (actual: {lhs!r})" if isinstance(lhs, Quantity) else ""
         if v is True:
             art.report.append(f"require {txt}: ok{detail}")
         elif v is False:
-            art.errors.append(f"require violated: {txt}{detail}")
+            art.errors.append(f"{at}require violated: {txt}{detail}")
         else:
-            art.warnings.append(f"require {txt}: not evaluable")
+            art.errors.append(f"{at}require {txt}: not a condition")

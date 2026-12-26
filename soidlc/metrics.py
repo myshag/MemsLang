@@ -14,7 +14,7 @@ import math
 from typing import Dict, List
 
 from . import geometry as _G
-from .units import Quantity
+from .units import CURRENT, DIMLESS, DimensionError, Quantity, dim_name
 
 MU_AIR = 1.85e-5
 KB = 1.380649e-23
@@ -30,7 +30,51 @@ def lorentz_F(current_a: float, field_t: float, length_m: float) -> float:
     magnetometer can be built in a plain SOI process.
     """
     return field_t * current_a * length_m
+
+
 VOLTAGE = (2, 1, -3, -1)
+FIELD = (0, 1, -2, -1)
+
+# Arguments of each metric: a tuple of dimensions, or INSTANCES for the ones
+# that take (optional) instance names, as in f_res(M, S).
+INSTANCES = "instances"
+SIGNATURES = {
+    "f_res": INSTANCES,
+    "Q_estimate": INSTANCES,
+    "area": (),
+    "pull_in": (),
+    "arw": (DIMLESS,),                    # kelvin is dimensionless here
+    "stroke_max": (VOLTAGE,),
+    "stroke_static": (VOLTAGE,),
+    "stroke_thermal": (DIMLESS,),
+    "lorentz_force": (CURRENT, FIELD),
+    "lorentz_stroke": (CURRENT, FIELD),
+}
+OPTIONAL_ARGS = {"arw"}
+
+
+def _checked(name: str, fn):
+    """`fn` refusing an argument of the wrong dimension.
+
+    The metrics read `.value`, so 30 kHz handed to a voltage argument used to
+    drive the comb with 30 000 V and satisfy every stroke requirement.
+    """
+    sig = SIGNATURES[name]
+    if sig == INSTANCES:
+        return fn
+
+    def call(*args, **kw):
+        for i, (a, dim) in enumerate(zip(args, sig)):
+            if isinstance(a, Quantity) and a.dim != dim:
+                raise DimensionError(
+                    f"{name}() takes {_kind(dim)} as argument {i + 1}, "
+                    f"got {a!r}")
+        return fn(*args, **kw)
+    return call
+
+
+def _kind(dim) -> str:
+    return "a plain number" if dim == DIMLESS else f"a {dim_name(dim)}"
 
 
 def chevron_stroke(L_m: float, angle_deg: float, dT: float) -> float:
@@ -157,7 +201,8 @@ def build_env(elab, res) -> Dict[str, object]:
         for v in env.values():
             if isinstance(v, Quantity) and v.dim == (2, 1, -3, -1):
                 return v.value
-        return 1.0
+        raise MetricError("no drive voltage: declare e.g. "
+                          "`param V_drive = 30 V;`")
 
     def arw(T=None, *_a, **_k) -> Quantity:
         """Brownian-limited angle random walk, returned as a dimensionless
@@ -250,7 +295,7 @@ def build_env(elab, res) -> Dict[str, object]:
         q = q_estimate().value
         return _q(f * q / k, (1, 0, 0, 0))
 
-    env.update({
+    fns = {
         "lorentz_force": lorentz_force,
         "lorentz_stroke": lorentz_stroke,
         "pull_in": pull_in,
@@ -261,5 +306,6 @@ def build_env(elab, res) -> Dict[str, object]:
         "stroke_static": stroke_static,
         "area": area,
         "arw": arw,
-    })
+    }
+    env.update({k: _checked(k, fn) for k, fn in fns.items()})
     return env
