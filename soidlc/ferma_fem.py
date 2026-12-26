@@ -35,6 +35,8 @@ class FermaModal:
     elements: int = 0
     deck: str = ""
     coords: Optional[List] = None  # per node: (x_um, y_um) projection
+    points: Optional[List] = None  # per node: (x, y, z) um, z from the
+                                   # bottom of the DEVICE layer
     vecs: Optional[List] = None    # per mode: flat [3*n+0,+1,+2] = ux,uy,uz
                                    # (mass-normalised, SI -- phi^T M phi = 1)
 
@@ -90,8 +92,8 @@ def _cell_volume(p):
 
 
 def _parse_modal_vtk(path: str, rho: float):
-    """Read a ferma_solve modal result.vtk and return the 2D node coords (um)
-    and the per-mode displacement vectors **mass-normalised** (phi^T M phi = 1).
+    """Read a ferma_solve modal result.vtk and return the node coords in 2D and
+    in 3D (um) and the per-mode displacement vectors **mass-normalised** (phi^T M phi = 1).
 
     writeModesVTK scales each mode to a max displacement of 1, so we recover the
     normalisation from the generalised mass int(rho |phi|^2 dV), computed on the
@@ -141,7 +143,7 @@ def _parse_modal_vtk(path: str, rho: float):
             s = 1.0 / (mgen ** 0.5)
             for k in range(len(vec)):
                 vec[k] *= s
-    return c2d, vecs
+    return c2d, [(x * 1e6, y * 1e6, z * 1e6) for x, y, z in c3d], vecs
 
 
 class FermaFEM:
@@ -181,14 +183,15 @@ class FermaFEM:
                                    % (run.stdout[-2000:], run.stderr[-2000:]))
             with open(rj) as f:
                 res = json.load(f)
-            coords, vecs = (None, None)
+            coords, points, vecs = None, None, None
             rv = os.path.join(out, "result.vtk")
             if os.path.exists(rv):
-                coords, vecs = _parse_modal_vtk(rv, proc.device().rho)
+                coords, points, vecs = _parse_modal_vtk(
+                    rv, proc.device().rho)
         return FermaModal(frequencies=list(res.get("frequencies", [])),
                           nodes=int(res.get("nodes", 0)),
                           elements=int(res.get("elements", 0)), deck=deck,
-                          coords=coords, vecs=vecs)
+                          coords=coords, points=points, vecs=vecs)
 
 
 def moving_island(elab) -> Optional[Sequence[G.Shape]]:
@@ -222,8 +225,8 @@ def analyze(elab, art, ferma: Optional[FermaFEM] = None, modes: int = 3,
     ff = ferma or FermaFEM()
     if not ff.available():
         art.warnings.append(
-            "fem(ferma): ferma binary not found (set FERMA or use the default "
-            "scikit-fem engine); skipping the Ferma FEM")
+            "fem(ferma): ferma binary not found (set FERMA or put it on "
+            "PATH); skipping the FEM")
         return
     if elab.process.device() is None:
         return

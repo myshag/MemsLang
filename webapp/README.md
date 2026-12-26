@@ -1,7 +1,7 @@
 # soidlc web viewer (phase 1)
 
 Interactive 3D + FEM deformation post-processor for compiled soidlc devices:
-pick a device, select a mode (or static case), watch the animated mode shape
+pick a device, select a mode, watch the animated mode shape
 colour-mapped by displacement.
 
 ## Run (dev)
@@ -35,5 +35,7 @@ cd webapp/frontend && npm run build
 - `webapp/backend/app.py` (FastAPI) compiles examples on demand, caches
   bundles, serves the SPA.
 - `webapp/frontend/` (React + react-three-fiber) renders any bundle
-  agnostically: modal results oscillate, static results show the deformed
-  state; colour = viridis over `fields.disp_mag`.
+  agnostically: modal results oscillate; colour = viridis over
+  `fields.disp_mag`.
+- Mode shapes come from the `ferma` binary (`FERMA=` or on `PATH`). Without it
+  the bundle holds the geometry only, and `meta.warnings` says so.

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [claude/soidl-language-spec-zpl1c8]     # the default branch
+  pull_request:
+
+permissions:
+  contents: read
+
+# a newer push to a pull request cancels the runs of its older commits
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+# The tests of the device FEM, the ROM and the reactor plasma need the external
+# Ferma binaries and skip here.  The image is pinned: 26.04 has no Python 3.9.
+jobs:
+  tests:
+    name: tests, Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]            # the oldest supported and a current one
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[web,test]"
+      - run: python -m pytest tests -q -rs --ignore=tests/test_drie.py
+
+  # the feature-scale etch runs, minutes long: on their own, spread over the cores
+  etch:
+    name: etch profiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[test]"
+      - run: python -m pytest tests/test_drie.py -q -n auto --dist loadscope --durations=5
+
+  # an installed package has to carry its data files, and the viewer has to build
+  package:
+    name: package and viewer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install .
+      - name: Compile an example with the installed compiler
+        working-directory: ${{ runner.temp }}
+        run: soidlc "$GITHUB_WORKSPACE/examples/pressure_sensor.soidl" -o sensor && test -s sensor.gds
+      - run: npm ci && npm run build
+        working-directory: webapp/frontend

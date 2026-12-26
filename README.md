@@ -905,9 +905,12 @@ tests/           unittest suite (units, parsing, watertight meshes, FEM, etch, e
 ## Tests
 
 ```bash
-python3 -m venv .venv && .venv/bin/python -m pip install -e . pytest
-.venv/bin/python -m pytest tests/ -q
+python3 -m venv .venv && .venv/bin/python -m pip install -e ".[web,test]"
+.venv/bin/python -m pytest tests/ -q -n auto --dist loadscope
 ```
+
+CI (`.github/workflows/ci.yml`) runs them on every pull request, on Python 3.9
+and 3.13, and checks that the package installs and the viewer builds.
 
 The core compiler — parser, geometry, connectivity, lumped model and **design
 closure** (`solve`/`require`) — is pure standard library and needs no venv;
